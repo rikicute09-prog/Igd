@@ -3,18 +3,30 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global Safety Net: Default deny all (anti-backdoor)
+    // Pillar 0: Global Safety Net — default deny all (anti-backdoor)
     match /{document=**} {
       allow read, write: if false;
     }
 
     // --- Primitive Helpers ---
     function isSignedIn() {
-      return request.auth != null && request.auth.token.email_verified == true;
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
     }
 
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string
+        && emailKey.size() >= 5
+        && emailKey.size() <= 128
+        && emailKey.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
     function incoming() {
@@ -29,50 +41,134 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    // --- Validation Blueprint: ClinicianProfile ---
+    function isSuperAdmin() {
+      return isSignedIn()
+        && request.auth.token.email.lower() == 'rikicute09@gmail.com';
+    }
+
+    function isActiveAllowlistedStaff() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/authorizedStaff/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/authorizedStaff/$(request.auth.token.email.lower())).data.isActive == true;
+    }
+
+    function isAuthorizedIGDUser() {
+      return isSuperAdmin() || isActiveAllowlistedStaff();
+    }
+
+    function facilityExists(facilityId) {
+      return exists(/databases/$(database)/documents/facilities/$(facilityId));
+    }
+
+    // --- Validation Blueprints ---
     function isValidClinicianProfile(data, userId) {
       return data.keys().hasAll([
-        'uid', 'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift',
-        'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'createdAt', 'updatedAt'
+        'uid', 'email', 'facilityName', 'clinicianName',
+        'clinicianRole', 'defaultShift', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift',
-        'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'createdAt', 'updatedAt'
+        'uid', 'email', 'facilityName', 'clinicianName',
+        'clinicianRole', 'defaultShift', 'createdAt', 'updatedAt'
       ])
       && data.uid == userId
       && data.uid == request.auth.uid
+      && isValidEmailKey(data.email)
+      && data.email == request.auth.token.email.lower()
       && isBoundedString(data.facilityName, 0, 150)
       && isBoundedString(data.clinicianName, 0, 120)
       && isBoundedString(data.clinicianRole, 0, 80)
       && isBoundedString(data.defaultShift, 0, 40)
-      && isBoundedString(data.encryptionSalt, 0, 64)
-      && isBoundedString(data.keyVerifierIv, 0, 40)
-      && isBoundedString(data.keyVerifierCipher, 0, 160)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
 
-    // --- Validation Blueprint: Encrypted TriageRecord ---
-    function isValidEncryptedTriageRecord(data, recordId) {
+    function isValidFacility(data, facilityId) {
       return data.keys().hasAll([
-        'id', 'ownerId', 'encryptionVersion', 'iv', 'encryptedPayload',
+        'id', 'name', 'superAdminUid', 'superAdminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'name', 'superAdminUid', 'superAdminEmail', 'createdAt', 'updatedAt'
+      ])
+      && data.id == facilityId
+      && facilityId == 'igd_main'
+      && isValidId(data.id)
+      && isBoundedString(data.name, 0, 150)
+      && isValidId(data.superAdminUid)
+      && data.superAdminUid == request.auth.uid
+      && isValidEmailKey(data.superAdminEmail)
+      && data.superAdminEmail == request.auth.token.email.lower()
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidFacilityVault(data, facilityId, vaultId) {
+      return data.keys().hasAll([
+        'id', 'facilityId', 'keyB64', 'createdByUid', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'facilityId', 'keyB64', 'createdByUid', 'createdAt'
+      ])
+      && data.id == vaultId
+      && vaultId == 'main'
+      && data.facilityId == facilityId
+      && facilityId == 'igd_main'
+      && isBoundedString(data.keyB64, 32, 128)
+      && isValidId(data.createdByUid)
+      && data.createdByUid == request.auth.uid
+      && data.createdAt is timestamp;
+    }
+
+    function isValidAuthorizedStaff(data, staffEmail) {
+      return data.keys().hasAll([
+        'email', 'fullName', 'role', 'defaultShift',
+        'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'email', 'fullName', 'role', 'defaultShift',
+        'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.email == staffEmail
+      && isValidEmailKey(data.email)
+      && data.email != 'rikicute09@gmail.com'
+      && isBoundedString(data.fullName, 1, 120)
+      && data.role in ['dokter', 'perawat', 'bidan', 'kepala_igd']
+      && isBoundedString(data.defaultShift, 1, 40)
+      && data.isActive is bool
+      && isValidId(data.addedByUid)
+      && data.addedByUid == request.auth.uid
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidEncryptedTriageRecord(data, facilityId, recordId) {
+      return data.keys().hasAll([
+        'id', 'facilityId', 'ownerId', 'lastEditedByUid',
+        'encryptionVersion', 'iv', 'encryptedPayload',
         'triageLevel', 'assessmentMode', 'caseCategory', 'recordState',
         'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'id', 'ownerId', 'encryptionVersion', 'iv', 'encryptedPayload',
+        'id', 'facilityId', 'ownerId', 'lastEditedByUid',
+        'encryptionVersion', 'iv', 'encryptedPayload',
         'triageLevel', 'assessmentMode', 'caseCategory', 'recordState',
         'createdAt', 'updatedAt'
       ])
       && data.id == recordId
       && isValidId(data.id)
-      && data.ownerId == request.auth.uid
+      && data.facilityId == facilityId
+      && facilityId == 'igd_main'
+      && isValidId(data.ownerId)
+      && isValidId(data.lastEditedByUid)
+      && data.lastEditedByUid == request.auth.uid
       && data.encryptionVersion == 'aes-gcm-256-v1'
       && isBoundedString(data.iv, 12, 64)
       && isBoundedString(data.encryptedPayload, 16, 65536)
       && data.triageLevel in ['merah', 'oranye', 'kuning', 'hijau', 'biru']
       && data.assessmentMode in ['pediatri_0_18', 'dewasa', 'geriatri', 'kebidanan']
-      && data.caseCategory in ['trauma', 'kardiovaskular', 'respirasi', 'neurologi', 'pediatri', 'obgyn', 'infeksi', 'keracunan_psikiatri']
+      && data.caseCategory in [
+        'trauma', 'kardiovaskular', 'respirasi', 'neurologi',
+        'pediatri', 'obgyn', 'infeksi', 'keracunan_psikiatri'
+      ]
       && data.recordState in ['editable', 'locked']
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -82,72 +178,143 @@ service cloud.firestore {
       return existing().recordState == 'editable'
         && incoming().recordState == 'editable'
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'iv', 'encryptedPayload', 'triageLevel', 'assessmentMode', 'caseCategory', 'updatedAt'
+          'lastEditedByUid', 'iv', 'encryptedPayload',
+          'triageLevel', 'assessmentMode', 'caseCategory', 'updatedAt'
         ]);
     }
 
     function isLockRecordAction() {
       return existing().recordState == 'editable'
         && incoming().recordState == 'locked'
-        && incoming().diff(existing()).affectedKeys().hasOnly(['recordState', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'lastEditedByUid', 'recordState', 'updatedAt'
+        ]);
     }
 
-    // --- Collection: users (Clinician Profile & Encryption Verifier) ---
+    // --- Collection: users (Private Clinician Profile) ---
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
       allow list: if false;
-      allow create: if isSignedIn()
+      allow create: if isAuthorizedIGDUser()
         && isValidId(userId)
-        && request.auth.uid == userId
         && isValidClinicianProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isSignedIn()
+      allow update: if isAuthorizedIGDUser()
         && isValidId(userId)
         && request.auth.uid == userId
         && isValidClinicianProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          // Action 1: Update clinician default metadata
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift', 'updatedAt'
-          ]) ||
-          // Action 2: Initial vault setup (only when salt is not yet set)
-          (existing().encryptionSalt == '' &&
-           incoming().encryptionSalt.size() >= 16 &&
-           incoming().diff(existing()).affectedKeys().hasOnly([
-             'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'updatedAt'
-           ]))
-        );
-      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
-    // --- Collection: triageRecords (End-to-End Encrypted) ---
-    match /triageRecords/{recordId} {
-      allow get: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
-      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
-
-      allow create: if isSignedIn()
-        && isValidId(recordId)
-        && isValidEncryptedTriageRecord(incoming(), recordId)
+    // --- Collection: authorizedStaff (Super Admin RBAC Registry) ---
+    match /authorizedStaff/{staffEmail} {
+      allow get: if isValidEmailKey(staffEmail)
+        && (isSuperAdmin() || (isSignedIn() && request.auth.token.email.lower() == staffEmail));
+      allow list: if isSuperAdmin()
+        && existing().role in ['dokter', 'perawat', 'bidan', 'kepala_igd'];
+      allow create: if isSuperAdmin()
+        && isValidEmailKey(staffEmail)
+        && isValidAuthorizedStaff(incoming(), staffEmail)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-
-      allow update: if isSignedIn()
-        && isValidId(recordId)
-        && existing().ownerId == request.auth.uid
-        && existing().recordState != 'locked'
-        && isValidEncryptedTriageRecord(incoming(), recordId)
-        && incoming().id == existing().id
-        && incoming().ownerId == existing().ownerId
-        && incoming().encryptionVersion == existing().encryptionVersion
+      allow update: if isSuperAdmin()
+        && isValidEmailKey(staffEmail)
+        && isValidAuthorizedStaff(incoming(), staffEmail)
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isEditEncryptedAction() || isLockRecordAction());
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'role', 'defaultShift', 'isActive', 'addedByUid', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidEmailKey(staffEmail);
+    }
 
-      allow delete: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    // --- Collection: facilities ---
+    match /facilities/{facilityId} {
+      allow get: if isAuthorizedIGDUser() && isValidId(facilityId) && facilityId == 'igd_main';
+      allow list: if false;
+      allow create: if isSuperAdmin()
+        && isValidId(facilityId)
+        && isValidFacility(incoming(), facilityId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(facilityId)
+        && isValidFacility(incoming(), facilityId)
+        && incoming().id == existing().id
+        && incoming().superAdminUid == existing().superAdminUid
+        && incoming().superAdminEmail == existing().superAdminEmail
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']);
+      allow delete: if false;
+
+      // --- Subcollection: vault (Immutable Facility AES-256-GCM Key) ---
+      match /vault/{vaultId} {
+        allow get: if isAuthorizedIGDUser()
+          && isValidId(facilityId)
+          && isValidId(vaultId)
+          && facilityId == 'igd_main'
+          && vaultId == 'main'
+          && facilityExists(facilityId);
+        allow list: if false;
+        allow create: if isSuperAdmin()
+          && isValidId(facilityId)
+          && isValidId(vaultId)
+          && facilityExists(facilityId)
+          && isValidFacilityVault(incoming(), facilityId, vaultId)
+          && incoming().createdAt == request.time;
+        allow update, delete: if false;
+      }
+
+      // --- Subcollection: triageRecords (End-to-End Encrypted) ---
+      match /triageRecords/{recordId} {
+        allow get: if isAuthorizedIGDUser()
+          && isValidId(facilityId)
+          && isValidId(recordId)
+          && facilityId == 'igd_main'
+          && facilityExists(facilityId)
+          && existing().facilityId == facilityId;
+        allow list: if isAuthorizedIGDUser()
+          && facilityId == 'igd_main'
+          && facilityExists(facilityId)
+          && existing().facilityId == facilityId;
+        allow create: if isAuthorizedIGDUser()
+          && isValidId(facilityId)
+          && isValidId(recordId)
+          && facilityExists(facilityId)
+          && isValidEncryptedTriageRecord(incoming(), facilityId, recordId)
+          && incoming().ownerId == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isAuthorizedIGDUser()
+          && isValidId(facilityId)
+          && isValidId(recordId)
+          && facilityExists(facilityId)
+          && existing().facilityId == facilityId
+          && existing().recordState != 'locked'
+          && isValidEncryptedTriageRecord(incoming(), facilityId, recordId)
+          && incoming().id == existing().id
+          && incoming().facilityId == existing().facilityId
+          && incoming().ownerId == existing().ownerId
+          && incoming().encryptionVersion == existing().encryptionVersion
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (isEditEncryptedAction() || isLockRecordAction());
+        allow delete: if (isSuperAdmin() || (isAuthorizedIGDUser() && existing().ownerId == request.auth.uid && existing().recordState != 'locked'))
+          && isValidId(facilityId)
+          && isValidId(recordId)
+          && facilityId == 'igd_main'
+          && facilityExists(facilityId);
+      }
     }
   }
 }

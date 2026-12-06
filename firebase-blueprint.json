@@ -2,7 +2,7 @@
   "entities": {
     "ClinicianProfile": {
       "title": "ClinicianProfile",
-      "description": "Profil petugas IGD dan parameter salt/verifier kunci enkripsi milik pemilik akun.",
+      "description": "Profil pribadi petugas IGD yang login menggunakan akun Google terverifikasi.",
       "type": "object",
       "properties": {
         "uid": {
@@ -10,6 +10,11 @@
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
         },
         "facilityName": {
           "type": "string",
@@ -27,18 +32,6 @@
           "type": "string",
           "maxLength": 40
         },
-        "encryptionSalt": {
-          "type": "string",
-          "maxLength": 64
-        },
-        "keyVerifierIv": {
-          "type": "string",
-          "maxLength": 40
-        },
-        "keyVerifierCipher": {
-          "type": "string",
-          "maxLength": 160
-        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -50,20 +43,18 @@
       },
       "required": [
         "uid",
+        "email",
         "facilityName",
         "clinicianName",
         "clinicianRole",
         "defaultShift",
-        "encryptionSalt",
-        "keyVerifierIv",
-        "keyVerifierCipher",
         "createdAt",
         "updatedAt"
       ]
     },
-    "TriageRecord": {
-      "title": "TriageRecord",
-      "description": "Rekam pengkajian triase IGD terenkripsi AES-256-GCM tanpa data identitas pasien polos di server.",
+    "Facility": {
+      "title": "Facility",
+      "description": "Dokumen induk fasilitas IGD untuk isolasi akses dan sinkronisasi real-time.",
       "type": "object",
       "properties": {
         "id": {
@@ -72,7 +63,156 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "name": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "superAdminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "superAdminEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "superAdminUid",
+        "superAdminEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "FacilityVault": {
+      "title": "FacilityVault",
+      "description": "Kunci AES-256-GCM fasilitas yang hanya dapat dibaca oleh Super Admin dan petugas IGD aktif.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facilityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyB64": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "facilityId",
+        "keyB64",
+        "createdByUid",
+        "createdAt"
+      ]
+    },
+    "AuthorizedStaff": {
+      "title": "AuthorizedStaff",
+      "description": "Daftar email Google petugas IGD yang diizinkan oleh Super Admin.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["dokter", "perawat", "bidan", "kepala_igd"]
+        },
+        "defaultShift": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "fullName",
+        "role",
+        "defaultShift",
+        "isActive",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TriageRecord": {
+      "title": "TriageRecord",
+      "description": "Rekam pengkajian triase IGD terenkripsi AES-256-GCM tersimpan permanen & real-time di Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facilityId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastEditedByUid": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
@@ -119,7 +259,9 @@
       },
       "required": [
         "id",
+        "facilityId",
         "ownerId",
+        "lastEditedByUid",
         "encryptionVersion",
         "iv",
         "encryptedPayload",
@@ -137,13 +279,31 @@
       "schema": {
         "$ref": "#/entities/ClinicianProfile"
       },
-      "description": "Profil petugas dan verifier enkripsi terisolasi per pemilik."
+      "description": "Profil pribadi petugas IGD yang login via Google."
     },
-    "/triageRecords/{recordId}": {
+    "/authorizedStaff/{staffEmail}": {
+      "schema": {
+        "$ref": "#/entities/AuthorizedStaff"
+      },
+      "description": "Daftar email Google petugas aktif yang diberi akses oleh Super Admin."
+    },
+    "/facilities/{facilityId}": {
+      "schema": {
+        "$ref": "#/entities/Facility"
+      },
+      "description": "Dokumen induk fasilitas IGD."
+    },
+    "/facilities/{facilityId}/vault/{vaultId}": {
+      "schema": {
+        "$ref": "#/entities/FacilityVault"
+      },
+      "description": "Penyimpanan terproteksi kunci AES-256-GCM fasilitas."
+    },
+    "/facilities/{facilityId}/triageRecords/{recordId}": {
       "schema": {
         "$ref": "#/entities/TriageRecord"
       },
-      "description": "Dokumen triase IGD terenkripsi AES-256-GCM milik petugas pemilik."
+      "description": "Dokumen triase IGD terenkripsi AES-256-GCM dengan sinkronisasi real-time Firestore."
     }
   }
 }

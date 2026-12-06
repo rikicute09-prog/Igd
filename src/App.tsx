@@ -4,7 +4,12 @@ import {
   evaluateTriageRecommendation,
   getLocalDatetimeString,
 } from './data/triageConfig';
-import { updateOwnProfile } from './services/authService';
+import {
+  resolveAuthenticatedSession,
+  signOutFromFirebase,
+  subscribeFirebaseAuthState,
+  updateOwnClinicianProfile,
+} from './services/authService';
 import {
   deleteTriageRecord,
   lockTriageRecord,
@@ -50,10 +55,24 @@ function clearLegacyBrowserDrafts() {
   }
 }
 
+function formatReadableAuthError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      return `Gagal memverifikasi akses Firebase: ${parsed.error}`;
+    }
+  } catch {
+    // Plain user-facing error message
+  }
+  return raw || 'Gagal memverifikasi akun Google Anda.';
+}
+
 function TriageAppContent() {
-  // Entire authenticated session (Bearer token + non-extractable AES-256-GCM vaultKey)
-  // lives strictly in React memory and is wiped on lock, logout, or timeout.
   const [session, setSession] = useState<AuthSession | null>(null);
+  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [activeView, setActiveView] = useState<
     'form' | 'records' | 'detail' | 'admin'
   >('form');
@@ -89,7 +108,6 @@ function TriageAppContent() {
     []
   );
 
-  // Wipe any legacy unencrypted browser drafts on mount
   useEffect(() => {
     clearLegacyBrowserDrafts();
   }, []);
@@ -104,14 +122,62 @@ function TriageAppContent() {
     clearLegacyBrowserDrafts();
   }, []);
 
-  // Real-time SSE subscription gated strictly on active authenticated session
+  // Firebase Auth listener: restores session automatically across reboots/re-logins
+  useEffect(() => {
+    let cancelled = false;
+
+    const unsubscribe = subscribeFirebaseAuthState(async (fbUser) => {
+      if (cancelled) return;
+
+      if (!fbUser) {
+        wipeSensitiveSession();
+        setCheckingAuth(false);
+        return;
+      }
+
+      setCheckingAuth(true);
+      setAuthError(null);
+      try {
+        const nextSession = await resolveAuthenticatedSession(fbUser);
+        if (cancelled) return;
+
+        setSession(nextSession);
+        setForm((prev) => {
+          if (prev.id) return prev;
+          return createEmptyForm({
+            facilityName:
+              prev.facilityName || nextSession.user.facilityName || '',
+            clinicianName: nextSession.user.fullName,
+            clinicianRole:
+              ROLE_DISPLAY[nextSession.user.role] || 'Perawat Triase IGD',
+            shift: nextSession.user.defaultShift || 'Pagi',
+          });
+        });
+      } catch (err) {
+        if (cancelled) return;
+        wipeSensitiveSession();
+        setAuthError(formatReadableAuthError(err));
+      } finally {
+        if (!cancelled) {
+          setCheckingAuth(false);
+        }
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [wipeSensitiveSession]);
+
+  // Real-time Firestore listener gated strictly on active authenticated session
   useEffect(() => {
     if (!session) return;
     setLoadingRecords(true);
     let initialLoaded = false;
 
     const unsubscribe = subscribeTriageRecords({
-      token: session.token,
+      uid: session.user.uid,
       vaultKey: session.vaultKey,
       onRecords: (decryptedRecords) => {
         setRecords(decryptedRecords);
@@ -120,29 +186,26 @@ function TriageAppContent() {
           setLoadingRecords(false);
         }
       },
-      onSessionRevoked: () => {
-        setLoadingRecords(false);
-        wipeSensitiveSession();
-        showToast(
-          'error',
-          'Sesi berakhir atau dinonaktifkan oleh Super Admin. Silakan masuk kembali.'
-        );
-      },
       onError: (err) => {
         console.error(err);
         setLoadingRecords(false);
+        showToast(
+          'error',
+          'Gagal menyinkronkan data real-time dari server Firebase.'
+        );
       },
     });
 
     return () => {
       unsubscribe();
     };
-  }, [session, wipeSensitiveSession, showToast]);
+  }, [session, showToast]);
 
   // 15-minute inactivity auto-lock for shared ER terminals
   useEffect(() => {
     if (!session) return;
     let timer = window.setTimeout(() => {
+      void signOutFromFirebase();
       wipeSensitiveSession();
       showToast(
         'info',
@@ -153,6 +216,7 @@ function TriageAppContent() {
     const resetTimer = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
+        void signOutFromFirebase();
         wipeSensitiveSession();
         showToast(
           'info',
@@ -188,34 +252,27 @@ function TriageAppContent() {
     [form, evaluation.recommendedLevel]
   );
 
-  const handleAuthenticated = (nextSession: AuthSession) => {
-    setSession(nextSession);
-    setForm(
-      createEmptyForm({
-        facilityName: nextSession.user.facilityName,
-        clinicianName: nextSession.user.fullName,
-        clinicianRole:
-          ROLE_DISPLAY[nextSession.user.role] || 'Perawat Triase IGD',
-        shift: nextSession.user.defaultShift || 'Pagi',
-      })
-    );
-    setActiveView('form');
-    showToast(
-      'success',
-      `Selamat datang, ${nextSession.user.fullName} (@${nextSession.user.username}).`
-    );
-  };
-
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    try {
+      await signOutFromFirebase();
+    } catch {
+      // Proceed to clear local memory even if offline
+    }
     wipeSensitiveSession();
-    showToast('info', 'Sesi ditutup dan memori data pasien dibersihkan.');
+    showToast(
+      'info',
+      'Sesi ditutup. Data pasien tetap tersimpan aman di server Firebase.'
+    );
   };
 
-  // Gate entire clinical workspace behind Username + Password login
   if (!session) {
     return (
       <>
-        <SecurityAuthGate onAuthenticated={handleAuthenticated} />
+        <SecurityAuthGate
+          checkingAuth={checkingAuth}
+          externalError={authError}
+          onClearExternalError={() => setAuthError(null)}
+        />
         {toast && (
           <div
             role="status"
@@ -266,9 +323,8 @@ function TriageAppContent() {
       if (form.id) {
         const updated = await updateExistingTriageRecord(
           payloadToSave,
-          session.user.id,
-          session.vaultKey,
-          session.token
+          session.user.uid,
+          session.vaultKey
         );
         setRecords((prev) =>
           [updated, ...prev.filter((r) => r.id !== updated.id)].sort(
@@ -279,14 +335,13 @@ function TriageAppContent() {
         setActiveView('detail');
         showToast(
           'success',
-          `Perubahan data "${updated.patientName}" tersimpan & tersinkron real-time.`
+          `Perubahan data "${updated.patientName}" tersimpan permanen & tersinkron real-time di Firebase.`
         );
       } else {
         const created = await saveNewTriageRecord(
           payloadToSave,
-          session.user.id,
-          session.vaultKey,
-          session.token
+          session.user.uid,
+          session.vaultKey
         );
         setRecords((prev) =>
           [created, ...prev.filter((r) => r.id !== created.id)].sort(
@@ -298,27 +353,53 @@ function TriageAppContent() {
         setActiveView('detail');
         showToast(
           'success',
-          `Data "${created.patientName}" tersimpan & tersinkron real-time.`
+          `Data "${created.patientName}" tersimpan permanen & tersinkron real-time di Firebase.`
         );
       }
       window.scrollTo({ top: 0, behavior: 'smooth' });
 
-      if (form.facilityName !== session.user.facilityName) {
-        const updatedUser = await updateOwnProfile(session.token, {
-          facilityName: form.facilityName,
-          fullName: form.clinicianName || session.user.fullName,
-          defaultShift: form.shift,
-        });
-        setSession((prev) =>
-          prev ? { ...prev, user: updatedUser } : prev
-        );
+      if (
+        form.facilityName !== session.user.facilityName ||
+        (form.clinicianName && form.clinicianName !== session.user.fullName) ||
+        form.shift !== session.user.defaultShift
+      ) {
+        try {
+          await updateOwnClinicianProfile(
+            session.user.uid,
+            session.user.role,
+            {
+              facilityName: form.facilityName,
+              clinicianName: form.clinicianName || session.user.fullName,
+              clinicianRole:
+                form.clinicianRole ||
+                ROLE_DISPLAY[session.user.role] ||
+                'Perawat Triase IGD',
+              defaultShift: form.shift || session.user.defaultShift || 'Pagi',
+            }
+          );
+          setSession((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  user: {
+                    ...prev.user,
+                    facilityName: form.facilityName,
+                    fullName: form.clinicianName || prev.user.fullName,
+                    defaultShift: form.shift || prev.user.defaultShift,
+                  },
+                }
+              : prev
+          );
+        } catch (profileErr) {
+          console.error('Gagal memperbarui profil petugas:', profileErr);
+        }
       }
     } catch (err) {
       showToast(
         'error',
         err instanceof Error
           ? err.message
-          : 'Gagal mengenkripsi atau menyimpan data.'
+          : 'Gagal mengenkripsi atau menyimpan data ke Firebase.'
       );
     } finally {
       setSaving(false);
@@ -389,31 +470,45 @@ function TriageAppContent() {
   };
 
   const handleLockRecord = async (recordId: string) => {
-    await lockTriageRecord(recordId, session.token);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === recordId
-          ? { ...r, recordState: 'locked', updatedAtMs: Date.now() }
-          : r
-      )
-    );
-    if (form.id === recordId) {
-      setForm((prev) => ({ ...prev, recordState: 'locked' }));
+    try {
+      await lockTriageRecord(recordId, session.user.uid);
+      setRecords((prev) =>
+        prev.map((r) =>
+          r.id === recordId
+            ? { ...r, recordState: 'locked', updatedAtMs: Date.now() }
+            : r
+        )
+      );
+      if (form.id === recordId) {
+        setForm((prev) => ({ ...prev, recordState: 'locked' }));
+      }
+      showToast('info', 'Rekam medis dikunci permanen di server Firebase.');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal mengunci rekam medis.'
+      );
     }
-    showToast('info', 'Rekam medis dikunci permanen.');
   };
 
   const handleDeleteRecord = async (recordId: string) => {
-    await deleteTriageRecord(recordId, session.token);
-    setRecords((prev) => prev.filter((r) => r.id !== recordId));
-    if (selectedDetailId === recordId) {
-      setSelectedDetailId(null);
-      setActiveView('records');
+    try {
+      await deleteTriageRecord(recordId);
+      setRecords((prev) => prev.filter((r) => r.id !== recordId));
+      if (selectedDetailId === recordId) {
+        setSelectedDetailId(null);
+        setActiveView('records');
+      }
+      if (form.id === recordId) {
+        handleNewForm();
+      }
+      showToast('info', 'Rekam triase dihapus dari arsip Firebase.');
+    } catch (err) {
+      showToast(
+        'error',
+        err instanceof Error ? err.message : 'Gagal menghapus rekam triase.'
+      );
     }
-    if (form.id === recordId) {
-      handleNewForm();
-    }
-    showToast('info', 'Rekam triase dihapus dari arsip.');
   };
 
   const handleOpenShareModal = (
@@ -508,8 +603,6 @@ function TriageAppContent() {
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
         {activeView === 'admin' && session.user.role === 'super_admin' ? (
           <SuperAdminUsersView
-            token={session.token}
-            facilityKey={session.vaultKey}
             currentUser={session.user}
             onNotify={showToast}
           />
@@ -577,7 +670,8 @@ function TriageAppContent() {
       <footer className="border-t border-slate-200 bg-white mt-8 no-print">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            TriaseMed IGD — Enkripsi AES-256-GCM · Akses Terkelola Super Admin
+            TriaseMed IGD — Enkripsi AES-256-GCM · Penyimpanan Cloud Firebase
+            Real-Time
           </span>
           <span>
             Gunakan sesuai protokol klinis fasilitas kesehatan setempat

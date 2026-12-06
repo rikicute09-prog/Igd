@@ -132,29 +132,28 @@ export type UserRole =
   | 'kepala_igd';
 
 export interface AppUser {
-  id: string;
-  username: string;
+  uid: string;
+  email: string;
   fullName: string;
   role: UserRole;
   facilityName: string;
   defaultShift: string;
   isActive: boolean;
-  createdAt: number;
-  updatedAt: number;
 }
 
-export interface VaultEnvelope {
-  clientSalt: string;
-  wrappedKey: string;
-  wrappedKeyIv: string;
-  keyVerifierIv: string;
-  keyVerifierCipher: string;
+export interface AuthorizedStaffEntry {
+  email: string;
+  fullName: string;
+  role: Exclude<UserRole, 'super_admin'>;
+  defaultShift: string;
+  isActive: boolean;
+  addedByUid: string;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface AuthSession {
-  token: string;
   user: AppUser;
-  vault: VaultEnvelope;
   vaultKey: CryptoKey;
 }
 
