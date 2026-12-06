@@ -1,0 +1,153 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default deny all (anti-backdoor)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // --- Validation Blueprint: ClinicianProfile ---
+    function isValidClinicianProfile(data, userId) {
+      return data.keys().hasAll([
+        'uid', 'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift',
+        'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift',
+        'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'createdAt', 'updatedAt'
+      ])
+      && data.uid == userId
+      && data.uid == request.auth.uid
+      && isBoundedString(data.facilityName, 0, 150)
+      && isBoundedString(data.clinicianName, 0, 120)
+      && isBoundedString(data.clinicianRole, 0, 80)
+      && isBoundedString(data.defaultShift, 0, 40)
+      && isBoundedString(data.encryptionSalt, 0, 64)
+      && isBoundedString(data.keyVerifierIv, 0, 40)
+      && isBoundedString(data.keyVerifierCipher, 0, 160)
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    // --- Validation Blueprint: Encrypted TriageRecord ---
+    function isValidEncryptedTriageRecord(data, recordId) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'encryptionVersion', 'iv', 'encryptedPayload',
+        'triageLevel', 'assessmentMode', 'caseCategory', 'recordState',
+        'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerId', 'encryptionVersion', 'iv', 'encryptedPayload',
+        'triageLevel', 'assessmentMode', 'caseCategory', 'recordState',
+        'createdAt', 'updatedAt'
+      ])
+      && data.id == recordId
+      && isValidId(data.id)
+      && data.ownerId == request.auth.uid
+      && data.encryptionVersion == 'aes-gcm-256-v1'
+      && isBoundedString(data.iv, 12, 64)
+      && isBoundedString(data.encryptedPayload, 16, 65536)
+      && data.triageLevel in ['merah', 'oranye', 'kuning', 'hijau', 'biru']
+      && data.assessmentMode in ['pediatri_0_18', 'dewasa', 'geriatri', 'kebidanan']
+      && data.caseCategory in ['trauma', 'kardiovaskular', 'respirasi', 'neurologi', 'pediatri', 'obgyn', 'infeksi', 'keracunan_psikiatri']
+      && data.recordState in ['editable', 'locked']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isEditEncryptedAction() {
+      return existing().recordState == 'editable'
+        && incoming().recordState == 'editable'
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'iv', 'encryptedPayload', 'triageLevel', 'assessmentMode', 'caseCategory', 'updatedAt'
+        ]);
+    }
+
+    function isLockRecordAction() {
+      return existing().recordState == 'editable'
+        && incoming().recordState == 'locked'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['recordState', 'updatedAt']);
+    }
+
+    // --- Collection: users (Clinician Profile & Encryption Verifier) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidClinicianProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && request.auth.uid == userId
+        && isValidClinicianProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update clinician default metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'facilityName', 'clinicianName', 'clinicianRole', 'defaultShift', 'updatedAt'
+          ]) ||
+          // Action 2: Initial vault setup (only when salt is not yet set)
+          (existing().encryptionSalt == '' &&
+           incoming().encryptionSalt.size() >= 16 &&
+           incoming().diff(existing()).affectedKeys().hasOnly([
+             'encryptionSalt', 'keyVerifierIv', 'keyVerifierCipher', 'updatedAt'
+           ]))
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // --- Collection: triageRecords (End-to-End Encrypted) ---
+    match /triageRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+
+      allow create: if isSignedIn()
+        && isValidId(recordId)
+        && isValidEncryptedTriageRecord(incoming(), recordId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(recordId)
+        && existing().ownerId == request.auth.uid
+        && existing().recordState != 'locked'
+        && isValidEncryptedTriageRecord(incoming(), recordId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().encryptionVersion == existing().encryptionVersion
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isEditEncryptedAction() || isLockRecordAction());
+
+      allow delete: if isSignedIn() && isValidId(recordId) && existing().ownerId == request.auth.uid;
+    }
+  }
+}

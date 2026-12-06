@@ -1,0 +1,149 @@
+{
+  "entities": {
+    "ClinicianProfile": {
+      "title": "ClinicianProfile",
+      "description": "Profil petugas IGD dan parameter salt/verifier kunci enkripsi milik pemilik akun.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "facilityName": {
+          "type": "string",
+          "maxLength": 150
+        },
+        "clinicianName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "clinicianRole": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "defaultShift": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "encryptionSalt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "keyVerifierIv": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "keyVerifierCipher": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "facilityName",
+        "clinicianName",
+        "clinicianRole",
+        "defaultShift",
+        "encryptionSalt",
+        "keyVerifierIv",
+        "keyVerifierCipher",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TriageRecord": {
+      "title": "TriageRecord",
+      "description": "Rekam pengkajian triase IGD terenkripsi AES-256-GCM tanpa data identitas pasien polos di server.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "encryptionVersion": {
+          "type": "string",
+          "enum": ["aes-gcm-256-v1"]
+        },
+        "iv": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 64
+        },
+        "encryptedPayload": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 65536
+        },
+        "triageLevel": {
+          "type": "string",
+          "enum": ["merah", "oranye", "kuning", "hijau", "biru"]
+        },
+        "assessmentMode": {
+          "type": "string",
+          "enum": ["pediatri_0_18", "dewasa", "geriatri", "kebidanan"]
+        },
+        "caseCategory": {
+          "type": "string",
+          "enum": ["trauma", "kardiovaskular", "respirasi", "neurologi", "pediatri", "obgyn", "infeksi", "keracunan_psikiatri"]
+        },
+        "recordState": {
+          "type": "string",
+          "enum": ["editable", "locked"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "encryptionVersion",
+        "iv",
+        "encryptedPayload",
+        "triageLevel",
+        "assessmentMode",
+        "caseCategory",
+        "recordState",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/ClinicianProfile"
+      },
+      "description": "Profil petugas dan verifier enkripsi terisolasi per pemilik."
+    },
+    "/triageRecords/{recordId}": {
+      "schema": {
+        "$ref": "#/entities/TriageRecord"
+      },
+      "description": "Dokumen triase IGD terenkripsi AES-256-GCM milik petugas pemilik."
+    }
+  }
+}

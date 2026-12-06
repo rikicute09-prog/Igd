@@ -1,0 +1,6 @@
+{
+  "name": "TriaseMed IGD",
+  "description": "Aplikasi web pengkajian triase IGD untuk berbagai kasus klinis dan kelompok umur dengan penyimpanan data, edit rekam medis, share WhatsApp, dan ekspor PDF siap dokumentasi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
