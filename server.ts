@@ -145,6 +145,9 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS idx_triage_owner_updated
     ON triage_records (owner_id, updated_at DESC);
+
+  CREATE INDEX IF NOT EXISTS idx_triage_updated
+    ON triage_records (updated_at DESC);
 `);
 
 // --- Crypto & Password Helpers ---
@@ -295,38 +298,41 @@ function serializeTriageRow(row: DbTriageRow) {
   };
 }
 
-// --- Real-Time SSE Subscribers per Owner ---
+// --- Real-Time Facility SSE Subscribers ---
 interface SseClient {
   res: Response;
   tokenVersion: number;
 }
 const sseSubscribers = new Map<string, Set<SseClient>>();
 
-function fetchOwnerEncryptedRecords(ownerId: string) {
+function fetchFacilityEncryptedRecords() {
   const rows = db
     .prepare(
       `SELECT id, owner_id, encryption_version, iv, encrypted_payload,
               triage_level, assessment_mode, case_category, record_state,
               created_at, updated_at
        FROM triage_records
-       WHERE owner_id = ?
        ORDER BY updated_at DESC
-       LIMIT 100`
+       LIMIT 200`
     )
-    .all(ownerId) as unknown as DbTriageRow[];
+    .all() as unknown as DbTriageRow[];
   return rows.map(serializeTriageRow);
 }
 
-function pushRecordsToUserStreams(ownerId: string) {
-  const clients = sseSubscribers.get(ownerId);
-  if (!clients || clients.size === 0) return;
-  const records = fetchOwnerEncryptedRecords(ownerId);
+function broadcastRecordsToAllStreams() {
+  if (sseSubscribers.size === 0) return;
+  const records = fetchFacilityEncryptedRecords();
   const payload = `event: records\ndata: ${JSON.stringify(records)}\n\n`;
-  for (const client of clients) {
-    try {
-      client.res.write(payload);
-    } catch {
-      clients.delete(client);
+  for (const [uid, clients] of sseSubscribers.entries()) {
+    for (const client of clients) {
+      try {
+        client.res.write(payload);
+      } catch {
+        clients.delete(client);
+      }
+    }
+    if (clients.size === 0) {
+      sseSubscribers.delete(uid);
     }
   }
 }
@@ -1084,15 +1090,29 @@ app.delete(
     }
 
     disconnectUserStreams(targetId);
-    db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      db.prepare(
+        "UPDATE triage_records SET owner_id = 'super_admin' WHERE owner_id = ?"
+      ).run(targetId);
+      db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      console.error('Delete user error:', err);
+      res.status(500).json({ error: 'Gagal menghapus akun petugas.' });
+      return;
+    }
+
+    broadcastRecordsToAllStreams();
     res.json({ ok: true });
   }
 );
 
 // --- Encrypted Triage Records & Real-Time SSE Endpoints ---
-app.get('/api/triage', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
-  res.json({ records: fetchOwnerEncryptedRecords(user.id) });
+app.get('/api/triage', requireAuth, (_req: AuthenticatedRequest, res) => {
+  res.json({ records: fetchFacilityEncryptedRecords() });
 });
 
 app.get('/api/triage/stream', requireAuth, (req: AuthenticatedRequest, res) => {
@@ -1111,8 +1131,8 @@ app.get('/api/triage/stream', requireAuth, (req: AuthenticatedRequest, res) => {
   }
   set.add(client);
 
-  // Send immediate encrypted snapshot
-  const initialRecords = fetchOwnerEncryptedRecords(user.id);
+  // Send immediate encrypted facility snapshot
+  const initialRecords = fetchFacilityEncryptedRecords();
   res.write(`event: records\ndata: ${JSON.stringify(initialRecords)}\n\n`);
 
   const heartbeat = setInterval(() => {
@@ -1219,12 +1239,11 @@ app.post('/api/triage', requireAuth, (req: AuthenticatedRequest, res) => {
     .prepare('SELECT * FROM triage_records WHERE id = ?')
     .get(recordId) as unknown as DbTriageRow;
 
-  pushRecordsToUserStreams(user.id);
+  broadcastRecordsToAllStreams();
   res.status(201).json({ record: serializeTriageRow(created) });
 });
 
 app.put('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
   const recordId = req.params.id;
   if (!SAFE_ID_RE.test(recordId)) {
     res.status(400).json({ error: 'ID rekam tidak valid.' });
@@ -1232,8 +1251,8 @@ app.put('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   const existing = db
-    .prepare('SELECT * FROM triage_records WHERE id = ? AND owner_id = ?')
-    .get(recordId, user.id) as unknown as DbTriageRow | undefined;
+    .prepare('SELECT * FROM triage_records WHERE id = ?')
+    .get(recordId) as unknown as DbTriageRow | undefined;
 
   if (!existing) {
     res.status(404).json({ error: 'Rekam triase tidak ditemukan.' });
@@ -1259,7 +1278,7 @@ app.put('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     `UPDATE triage_records
      SET iv = ?, encrypted_payload = ?, triage_level = ?,
          assessment_mode = ?, case_category = ?, updated_at = ?
-     WHERE id = ? AND owner_id = ? AND record_state = 'editable'`
+     WHERE id = ? AND record_state = 'editable'`
   ).run(
     String(body.iv),
     String(body.encryptedPayload),
@@ -1267,15 +1286,14 @@ app.put('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
     String(body.assessmentMode),
     String(body.caseCategory),
     now,
-    recordId,
-    user.id
+    recordId
   );
 
   const updated = db
     .prepare('SELECT * FROM triage_records WHERE id = ?')
     .get(recordId) as unknown as DbTriageRow;
 
-  pushRecordsToUserStreams(user.id);
+  broadcastRecordsToAllStreams();
   res.json({ record: serializeTriageRow(updated) });
 });
 
@@ -1283,7 +1301,6 @@ app.post(
   '/api/triage/:id/lock',
   requireAuth,
   (req: AuthenticatedRequest, res) => {
-    const user = req.authUser!;
     const recordId = req.params.id;
     if (!SAFE_ID_RE.test(recordId)) {
       res.status(400).json({ error: 'ID rekam tidak valid.' });
@@ -1291,8 +1308,8 @@ app.post(
     }
 
     const existing = db
-      .prepare('SELECT * FROM triage_records WHERE id = ? AND owner_id = ?')
-      .get(recordId, user.id) as unknown as DbTriageRow | undefined;
+      .prepare('SELECT * FROM triage_records WHERE id = ?')
+      .get(recordId) as unknown as DbTriageRow | undefined;
     if (!existing) {
       res.status(404).json({ error: 'Rekam triase tidak ditemukan.' });
       return;
@@ -1305,16 +1322,15 @@ app.post(
     db.prepare(
       `UPDATE triage_records
        SET record_state = 'locked', updated_at = ?
-       WHERE id = ? AND owner_id = ?`
-    ).run(Date.now(), recordId, user.id);
+       WHERE id = ?`
+    ).run(Date.now(), recordId);
 
-    pushRecordsToUserStreams(user.id);
+    broadcastRecordsToAllStreams();
     res.json({ ok: true });
   }
 );
 
 app.delete('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
-  const user = req.authUser!;
   const recordId = req.params.id;
   if (!SAFE_ID_RE.test(recordId)) {
     res.status(400).json({ error: 'ID rekam tidak valid.' });
@@ -1322,14 +1338,14 @@ app.delete('/api/triage/:id', requireAuth, (req: AuthenticatedRequest, res) => {
   }
 
   const result = db
-    .prepare('DELETE FROM triage_records WHERE id = ? AND owner_id = ?')
-    .run(recordId, user.id);
+    .prepare('DELETE FROM triage_records WHERE id = ?')
+    .run(recordId);
   if (result.changes === 0) {
     res.status(404).json({ error: 'Rekam triase tidak ditemukan.' });
     return;
   }
 
-  pushRecordsToUserStreams(user.id);
+  broadcastRecordsToAllStreams();
   res.json({ ok: true });
 });
 

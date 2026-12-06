@@ -3,6 +3,7 @@ import {
   createWrappedVaultForPassword,
   rewrapVaultForNewPassword,
   unwrapUserVaultKey,
+  wrapExistingFacilityKeyForPassword,
 } from '../utils/cryptoVault';
 
 export interface AuthStatusResponse {
@@ -15,7 +16,6 @@ export interface LoginResult {
   user: AppUser;
   vault: VaultEnvelope;
   vaultKey: CryptoKey;
-  requiresVaultRecovery?: boolean;
 }
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
@@ -45,9 +45,12 @@ export async function bootstrapSuperAdmin(params: {
   facilityName: string;
 }): Promise<LoginResult> {
   const normalizedUser = params.username.trim().toLowerCase();
+  // Super Admin holds extractable key in memory solely so they can wrap the shared
+  // facility key for clinician accounts they create or reset.
   const bundle = await createWrappedVaultForPassword(
     params.password,
-    normalizedUser
+    normalizedUser,
+    true
   );
 
   const res = await fetch('/api/auth/bootstrap-admin', {
@@ -97,11 +100,14 @@ export async function loginWithUsernamePassword(
     vault: VaultEnvelope;
   }>(res);
 
-  // First-time env-mode super admin login: initialize wrapped vault automatically
+  const isSuperAdmin = data.user.role === 'super_admin';
+
+  // First-time env-mode super admin login: initialize shared facility wrapped vault
   if (!data.vault.wrappedKey) {
     const bundle = await createWrappedVaultForPassword(
       password,
-      data.user.username
+      data.user.username,
+      isSuperAdmin
     );
     const initRes = await fetch('/api/auth/init-vault', {
       method: 'POST',
@@ -141,6 +147,7 @@ export async function loginWithUsernamePassword(
     verifierSubject: data.user.username,
     keyVerifierIv: data.vault.keyVerifierIv,
     keyVerifierCipher: data.vault.keyVerifierCipher,
+    extractable: isSuperAdmin,
   });
 
   return {
@@ -154,6 +161,7 @@ export async function loginWithUsernamePassword(
 export async function changeOwnPassword(params: {
   token: string;
   username: string;
+  role: UserRole;
   oldPassword: string;
   newPassword: string;
   currentVault: VaultEnvelope;
@@ -165,6 +173,7 @@ export async function changeOwnPassword(params: {
     oldWrappedKey: params.currentVault.wrappedKey,
     oldWrappedKeyIv: params.currentVault.wrappedKeyIv,
     verifierSubject: params.username.trim().toLowerCase(),
+    extractable: params.role === 'super_admin',
   });
 
   const res = await fetch('/api/auth/change-password', {
@@ -226,6 +235,7 @@ export async function listManagedUsers(token: string): Promise<AppUser[]> {
 
 export async function createManagedUser(
   token: string,
+  facilityKey: CryptoKey,
   input: {
     username: string;
     password: string;
@@ -235,12 +245,11 @@ export async function createManagedUser(
     defaultShift: string;
   }
 ): Promise<AppUser> {
-  // Note: userId is assigned on server; verifier uses username for admin-provisioned wrap?
-  // Wait: unwrapUserVaultKey verifies against user.id! Wait - we don't know server-generated user.id before POST!
-  // Let's fix this right now: pass 'user_vault_v1' or compute verifier after or use username as verifierSubject!
-  const bundle = await createWrappedVaultForPassword(
+  const normalizedUsername = input.username.trim().toLowerCase();
+  const bundle = await wrapExistingFacilityKeyForPassword(
+    facilityKey,
     input.password,
-    input.username.trim().toLowerCase()
+    normalizedUsername
   );
 
   const res = await fetch('/api/admin/users', {
@@ -250,7 +259,7 @@ export async function createManagedUser(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
-      username: input.username,
+      username: normalizedUsername,
       password: input.password,
       fullName: input.fullName,
       role: input.role,
@@ -272,25 +281,30 @@ export async function toggleManagedUserStatus(
   userId: string,
   isActive: boolean
 ): Promise<AppUser> {
-  const res = await fetch(`/api/admin/users/${encodeURIComponent(userId)}/status`, {
-    method: 'PATCH',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ isActive }),
-  });
+  const res = await fetch(
+    `/api/admin/users/${encodeURIComponent(userId)}/status`,
+    {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ isActive }),
+    }
+  );
   const data = await parseJsonOrThrow<{ user: AppUser }>(res);
   return data.user;
 }
 
 export async function resetManagedUserPassword(
   token: string,
+  facilityKey: CryptoKey,
   userId: string,
   username: string,
   newPassword: string
 ): Promise<AppUser> {
-  const bundle = await createWrappedVaultForPassword(
+  const bundle = await wrapExistingFacilityKeyForPassword(
+    facilityKey,
     newPassword,
     username.trim().toLowerCase()
   );

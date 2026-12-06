@@ -22,6 +22,7 @@ import { SecurityAuthGate } from './components/SecurityAuthGate';
 import { TriageHistorySidebar } from './components/TriageHistorySidebar';
 import { TriageFormWorkspace } from './components/TriageFormWorkspace';
 import { SavedRecordsView } from './components/SavedRecordsView';
+import { TriageRecordDetailView } from './components/TriageRecordDetailView';
 import { SuperAdminUsersView } from './components/SuperAdminUsersView';
 import { ShareAndDocModal } from './components/ShareAndDocModal';
 
@@ -53,9 +54,10 @@ function TriageAppContent() {
   // Entire authenticated session (Bearer token + non-extractable AES-256-GCM vaultKey)
   // lives strictly in React memory and is wiped on lock, logout, or timeout.
   const [session, setSession] = useState<AuthSession | null>(null);
-  const [activeView, setActiveView] = useState<'form' | 'records' | 'admin'>(
-    'form'
-  );
+  const [activeView, setActiveView] = useState<
+    'form' | 'records' | 'detail' | 'admin'
+  >('form');
+  const [selectedDetailId, setSelectedDetailId] = useState<string | null>(null);
   const [records, setRecords] = useState<SavedTriageRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
 
@@ -95,6 +97,7 @@ function TriageAppContent() {
   const wipeSensitiveSession = useCallback(() => {
     setSession(null);
     setRecords([]);
+    setSelectedDetailId(null);
     setForm(createEmptyForm());
     setActiveView('form');
     setShareModal({ open: false, tab: 'whatsapp', targetRecord: null });
@@ -109,7 +112,6 @@ function TriageAppContent() {
 
     const unsubscribe = subscribeTriageRecords({
       token: session.token,
-      ownerId: session.user.id,
       vaultKey: session.vaultKey,
       onRecords: (decryptedRecords) => {
         setRecords(decryptedRecords);
@@ -169,6 +171,14 @@ function TriageAppContent() {
   }, [session, wipeSensitiveSession, showToast]);
 
   const evaluation = useMemo(() => evaluateTriageRecommendation(form), [form]);
+
+  const activeDetailRecord = useMemo(
+    () =>
+      selectedDetailId
+        ? records.find((r) => r.id === selectedDetailId) || null
+        : null,
+    [records, selectedDetailId]
+  );
 
   const formWithRecommendation = useMemo<TriageFormData>(
     () => ({
@@ -260,9 +270,16 @@ function TriageAppContent() {
           session.vaultKey,
           session.token
         );
+        setRecords((prev) =>
+          [updated, ...prev.filter((r) => r.id !== updated.id)].sort(
+            (a, b) => b.updatedAtMs - a.updatedAtMs
+          )
+        );
+        setSelectedDetailId(updated.id);
+        setActiveView('detail');
         showToast(
           'success',
-          `Perubahan data "${updated.patientName}" dienkripsi & disimpan real-time.`
+          `Perubahan data "${updated.patientName}" tersimpan & tersinkron real-time.`
         );
       } else {
         const created = await saveNewTriageRecord(
@@ -271,12 +288,20 @@ function TriageAppContent() {
           session.vaultKey,
           session.token
         );
+        setRecords((prev) =>
+          [created, ...prev.filter((r) => r.id !== created.id)].sort(
+            (a, b) => b.updatedAtMs - a.updatedAtMs
+          )
+        );
         setForm((prev) => ({ ...prev, id: created.id }));
+        setSelectedDetailId(created.id);
+        setActiveView('detail');
         showToast(
           'success',
-          `Data "${created.patientName}" dienkripsi & tersimpan real-time.`
+          `Data "${created.patientName}" tersimpan & tersinkron real-time.`
         );
       }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
 
       if (form.facilityName !== session.user.facilityName) {
         const updatedUser = await updateOwnProfile(session.token, {
@@ -317,20 +342,28 @@ function TriageAppContent() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
+  const handleViewRecord = (rec: SavedTriageRecord) => {
+    setSelectedDetailId(rec.id);
+    setActiveView('detail');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleSelectRecord = (rec: SavedTriageRecord) => {
     if (rec.decryptionError) {
       showToast(
         'error',
-        'Rekam ini tidak dapat didekripsi dengan kunci password aktif.'
+        'Rekam ini tidak dapat didekripsi dengan kunci aktif.'
       );
       return;
     }
     if (rec.recordState === 'locked') {
+      setSelectedDetailId(rec.id);
+      setActiveView('detail');
       showToast(
         'info',
-        'Rekam terkunci. Anda dapat membagikan atau mengunduh PDF dari Menu Data.'
+        'Rekam terkunci permanen dan ditampilkan dalam mode baca lengkap.'
       );
-      setActiveView('records');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
     setValidationErrors({});
@@ -357,6 +390,13 @@ function TriageAppContent() {
 
   const handleLockRecord = async (recordId: string) => {
     await lockTriageRecord(recordId, session.token);
+    setRecords((prev) =>
+      prev.map((r) =>
+        r.id === recordId
+          ? { ...r, recordState: 'locked', updatedAtMs: Date.now() }
+          : r
+      )
+    );
     if (form.id === recordId) {
       setForm((prev) => ({ ...prev, recordState: 'locked' }));
     }
@@ -365,6 +405,11 @@ function TriageAppContent() {
 
   const handleDeleteRecord = async (recordId: string) => {
     await deleteTriageRecord(recordId, session.token);
+    setRecords((prev) => prev.filter((r) => r.id !== recordId));
+    if (selectedDetailId === recordId) {
+      setSelectedDetailId(null);
+      setActiveView('records');
+    }
     if (form.id === recordId) {
       handleNewForm();
     }
@@ -407,7 +452,7 @@ function TriageAppContent() {
               type="button"
               onClick={() => setActiveView('records')}
               className={`whitespace-nowrap shrink-0 transition-colors tabular-nums ${
-                activeView === 'records'
+                activeView === 'records' || activeView === 'detail'
                   ? 'text-teal-800 font-semibold underline underline-offset-4'
                   : 'hover:text-slate-900'
               }`}
@@ -464,14 +509,26 @@ function TriageAppContent() {
         {activeView === 'admin' && session.user.role === 'super_admin' ? (
           <SuperAdminUsersView
             token={session.token}
+            facilityKey={session.vaultKey}
             currentUser={session.user}
             onNotify={showToast}
+          />
+        ) : activeView === 'detail' && activeDetailRecord ? (
+          <TriageRecordDetailView
+            record={activeDetailRecord}
+            onBack={() => setActiveView('records')}
+            onEdit={handleSelectRecord}
+            onDuplicate={handleDuplicateRecord}
+            onShare={handleOpenShareModal}
+            onLock={handleLockRecord}
+            onDelete={handleDeleteRecord}
           />
         ) : activeView === 'records' ? (
           <SavedRecordsView
             records={records}
             loading={loadingRecords}
             onNewForm={handleNewForm}
+            onViewRecord={handleViewRecord}
             onEditRecord={handleSelectRecord}
             onDuplicateRecord={handleDuplicateRecord}
             onShareRecord={handleOpenShareModal}
@@ -489,6 +546,7 @@ function TriageAppContent() {
               onSignOut={handleSignOut}
               onNewForm={handleNewForm}
               onOpenAllRecordsMenu={() => setActiveView('records')}
+              onViewRecord={handleViewRecord}
               onSelectRecord={handleSelectRecord}
               onShareRecord={handleOpenShareModal}
             />

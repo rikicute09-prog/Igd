@@ -22,6 +22,7 @@ import { AppUser, UserRole } from '../types/triage';
 
 interface SuperAdminUsersViewProps {
   token: string;
+  facilityKey: CryptoKey;
   currentUser: AppUser;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
@@ -36,6 +37,7 @@ const ROLE_LABELS: Record<UserRole, string> = {
 
 export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
   token,
+  facilityKey,
   currentUser,
   onNotify,
 }) => {
@@ -105,7 +107,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
 
     setSubmitting(true);
     try {
-      const created = await createManagedUser(token, {
+      const created = await createManagedUser(token, facilityKey, {
         username: cleanUsername,
         password,
         fullName: fullName.trim(),
@@ -176,6 +178,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
     try {
       await resetManagedUserPassword(
         token,
+        facilityKey,
         resetTarget.id,
         resetTarget.username,
         resetPasswordVal
@@ -507,9 +510,8 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                           <span>
                             Menetapkan password baru untuk{' '}
                             <strong>@{u.username}</strong> akan memutus sesi
-                            aktifnya dan membuat kunci enkripsi baru untuk input
-                            mendatang (data lama tidak dapat dibuka oleh Admin
-                            tanpa password lama).
+                            aktifnya dan menyelaraskan ulang kunci enkripsi IGD
+                            dengan password baru tersebut.
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
@@ -543,7 +545,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                     {isDeleting && (
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-red-50 border border-red-200 rounded-lg p-3 text-xs">
                         <span className="font-medium text-red-900">
-                          Hapus akun @{u.username} beserta seluruh rekamnya?
+                          Hapus akses akun @{u.username}? Rekam medis pasien tetap tersimpan di arsip IGD.
                         </span>
                         <div className="flex items-center gap-2">
                           <button

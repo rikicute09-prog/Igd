@@ -1,7 +1,8 @@
 /**
  * End-to-End AES-256-GCM Encryption Vault using Web Crypto API.
- * User data keys are wrapped with PBKDF2(password, clientSalt) on the client
- * and held strictly as non-extractable CryptoKeys in React memory.
+ * Facility data key is wrapped per authorized user with PBKDF2(password, clientSalt)
+ * on the client so all active IGD staff devices decrypt the same real-time feed
+ * without exposing plaintext PII or raw keys to the server.
  */
 
 const VAULT_VERIFIER_TOKEN = 'TRIASEMED_VAULT_VERIFIED_V1';
@@ -73,45 +74,34 @@ export interface WrappedVaultBundle {
   keyVerifierCipher: string;
 }
 
-/**
- * Generates a fresh 256-bit AES-GCM data key, wraps it using password-derived KEK,
- * and returns a non-extractable runtime CryptoKey plus server-storable wrapped metadata.
- */
-export async function createWrappedVaultForPassword(
+async function wrapDataKeyWithPassword(
+  sourceKey: CryptoKey,
   password: string,
-  verifierSubject: string
+  verifierSubject: string,
+  runtimeExtractable: boolean
 ): Promise<WrappedVaultBundle> {
   const clientSalt = generateSaltBase64();
   const kek = await deriveKeyWrappingKey(password, clientSalt);
 
-  // Temporarily extractable solely to wrap for storage, then re-unwrapped as non-extractable
-  const tempDataKey = await crypto.subtle.generateKey(
-    { name: 'AES-GCM', length: 256 },
-    true,
-    ['encrypt', 'decrypt']
-  );
-
   const wrappedKeyIvBytes = new Uint8Array(12);
   crypto.getRandomValues(wrappedKeyIvBytes);
 
-  const wrappedBuf = await crypto.subtle.wrapKey(
-    'raw',
-    tempDataKey,
-    kek,
-    { name: 'AES-GCM', iv: toArrayBuffer(wrappedKeyIvBytes), tagLength: 128 }
-  );
+  const wrappedBuf = await crypto.subtle.wrapKey('raw', sourceKey, kek, {
+    name: 'AES-GCM',
+    iv: toArrayBuffer(wrappedKeyIvBytes),
+    tagLength: 128,
+  });
 
   const wrappedKey = bytesToBase64(new Uint8Array(wrappedBuf));
   const wrappedKeyIv = bytesToBase64(wrappedKeyIvBytes);
 
-  // Import non-extractable key for runtime memory use
   const dataKey = await crypto.subtle.unwrapKey(
     'raw',
     toArrayBuffer(base64ToBytes(wrappedKey)),
     kek,
     { name: 'AES-GCM', iv: toArrayBuffer(wrappedKeyIvBytes), tagLength: 128 },
     { name: 'AES-GCM', length: 256 },
-    false,
+    runtimeExtractable,
     ['encrypt', 'decrypt']
   );
 
@@ -128,7 +118,45 @@ export async function createWrappedVaultForPassword(
 }
 
 /**
- * Unwraps the user's AES-256-GCM vault key in React memory using their login password.
+ * Generates a fresh 256-bit AES-GCM facility data key and wraps it for Super Admin.
+ */
+export async function createWrappedVaultForPassword(
+  password: string,
+  verifierSubject: string,
+  runtimeExtractable = false
+): Promise<WrappedVaultBundle> {
+  const tempDataKey = await crypto.subtle.generateKey(
+    { name: 'AES-GCM', length: 256 },
+    true,
+    ['encrypt', 'decrypt']
+  );
+  return wrapDataKeyWithPassword(
+    tempDataKey,
+    password,
+    verifierSubject,
+    runtimeExtractable
+  );
+}
+
+/**
+ * Wraps the active shared Facility AES-256-GCM key for a clinician account
+ * created or reset by Super Admin, enabling real-time multi-device sync.
+ */
+export async function wrapExistingFacilityKeyForPassword(
+  facilityKey: CryptoKey,
+  clinicianPassword: string,
+  clinicianUsername: string
+): Promise<WrappedVaultBundle> {
+  return wrapDataKeyWithPassword(
+    facilityKey,
+    clinicianPassword,
+    clinicianUsername,
+    false
+  );
+}
+
+/**
+ * Unwraps the user's AES-256-GCM facility key in React memory using their login password.
  */
 export async function unwrapUserVaultKey(params: {
   password: string;
@@ -138,6 +166,7 @@ export async function unwrapUserVaultKey(params: {
   verifierSubject: string;
   keyVerifierIv: string;
   keyVerifierCipher: string;
+  extractable?: boolean;
 }): Promise<CryptoKey> {
   const kek = await deriveKeyWrappingKey(params.password, params.clientSalt);
   const ivBytes = base64ToBytes(params.wrappedKeyIv);
@@ -149,7 +178,7 @@ export async function unwrapUserVaultKey(params: {
     kek,
     { name: 'AES-GCM', iv: toArrayBuffer(ivBytes), tagLength: 128 },
     { name: 'AES-GCM', length: 256 },
-    false, // Non-extractable in React memory
+    Boolean(params.extractable),
     ['encrypt', 'decrypt']
   );
 
@@ -166,10 +195,6 @@ export async function unwrapUserVaultKey(params: {
   return dataKey;
 }
 
-/**
- * Re-wraps an existing user's AES-256-GCM data key under a new password
- * so previously encrypted records remain readable after self-service password change.
- */
 export async function rewrapVaultForNewPassword(params: {
   oldPassword: string;
   newPassword: string;
@@ -177,6 +202,7 @@ export async function rewrapVaultForNewPassword(params: {
   oldWrappedKey: string;
   oldWrappedKeyIv: string;
   verifierSubject: string;
+  extractable?: boolean;
 }): Promise<WrappedVaultBundle> {
   const oldKek = await deriveKeyWrappingKey(
     params.oldPassword,
@@ -196,43 +222,12 @@ export async function rewrapVaultForNewPassword(params: {
     ['encrypt', 'decrypt']
   );
 
-  const newClientSalt = generateSaltBase64();
-  const newKek = await deriveKeyWrappingKey(params.newPassword, newClientSalt);
-  const newIv = new Uint8Array(12);
-  crypto.getRandomValues(newIv);
-
-  const newWrappedBuf = await crypto.subtle.wrapKey('raw', tempKey, newKek, {
-    name: 'AES-GCM',
-    iv: toArrayBuffer(newIv),
-    tagLength: 128,
-  });
-
-  const wrappedKey = bytesToBase64(new Uint8Array(newWrappedBuf));
-  const wrappedKeyIv = bytesToBase64(newIv);
-
-  const nonExtractableKey = await crypto.subtle.unwrapKey(
-    'raw',
-    toArrayBuffer(base64ToBytes(wrappedKey)),
-    newKek,
-    { name: 'AES-GCM', iv: toArrayBuffer(newIv), tagLength: 128 },
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt']
+  return wrapDataKeyWithPassword(
+    tempKey,
+    params.newPassword,
+    params.verifierSubject,
+    Boolean(params.extractable)
   );
-
-  const verifier = await createKeyVerifier(
-    nonExtractableKey,
-    params.verifierSubject
-  );
-
-  return {
-    dataKey: nonExtractableKey,
-    clientSalt: newClientSalt,
-    wrappedKey,
-    wrappedKeyIv,
-    keyVerifierIv: verifier.iv,
-    keyVerifierCipher: verifier.cipher,
-  };
 }
 
 export async function encryptJsonPayload(

@@ -238,7 +238,6 @@ function generateRecordId(): string {
 
 async function decryptServerRecord(
   raw: ServerEncryptedRecord,
-  ownerId: string,
   vaultKey: CryptoKey
 ): Promise<SavedTriageRecord> {
   const base = createEmptyForm();
@@ -248,14 +247,31 @@ async function decryptServerRecord(
     typeof raw.iv === 'string' &&
     typeof raw.encryptedPayload === 'string'
   ) {
+    let decrypted: TriageFormData | null = null;
+
+    // Primary shared-facility AAD bound to record ID
     try {
-      const aad = `${ownerId}:${raw.id}`;
-      const decrypted = await decryptJsonPayload<TriageFormData>(
+      decrypted = await decryptJsonPayload<TriageFormData>(
         vaultKey,
-        aad,
+        `record:${raw.id}`,
         raw.iv,
         raw.encryptedPayload
       );
+    } catch {
+      // Fallback for legacy owner-bound records
+      try {
+        decrypted = await decryptJsonPayload<TriageFormData>(
+          vaultKey,
+          `${raw.ownerId}:${raw.id}`,
+          raw.iv,
+          raw.encryptedPayload
+        );
+      } catch {
+        decrypted = null;
+      }
+    }
+
+    if (decrypted) {
       return {
         ...base,
         ...decrypted,
@@ -273,34 +289,34 @@ async function decryptServerRecord(
           ...(decrypted.obstetricData || {}),
         },
         id: raw.id,
-        ownerId,
+        ownerId: raw.ownerId,
         recordState: raw.recordState === 'locked' ? 'locked' : 'editable',
         createdAtMs: raw.createdAtMs,
         updatedAtMs: raw.updatedAtMs,
-      };
-    } catch {
-      return {
-        ...base,
-        id: raw.id,
-        ownerId,
-        patientName: 'Data Terenkripsi (Gagal Dekripsi)',
-        chiefComplaint:
-          'Rekam ini dienkripsi dengan kunci sebelumnya (tidak cocok dengan kunci aktif).',
-        triageLevel: raw.triageLevel || 'hijau',
-        assessmentMode: raw.assessmentMode || 'dewasa',
-        caseCategory: raw.caseCategory || 'infeksi',
-        recordState: raw.recordState === 'locked' ? 'locked' : 'editable',
-        createdAtMs: raw.createdAtMs,
-        updatedAtMs: raw.updatedAtMs,
-        decryptionError: true,
       };
     }
+
+    return {
+      ...base,
+      id: raw.id,
+      ownerId: raw.ownerId,
+      patientName: 'Data Terenkripsi (Kunci Berbeda)',
+      chiefComplaint:
+        'Rekam ini dienkripsi dengan kunci lain. Minta Super Admin mereset/menyelaraskan kunci akun bila perlu.',
+      triageLevel: raw.triageLevel || 'hijau',
+      assessmentMode: raw.assessmentMode || 'dewasa',
+      caseCategory: raw.caseCategory || 'infeksi',
+      recordState: raw.recordState === 'locked' ? 'locked' : 'editable',
+      createdAtMs: raw.createdAtMs,
+      updatedAtMs: raw.updatedAtMs,
+      decryptionError: true,
+    };
   }
 
   return {
     ...base,
     id: raw.id,
-    ownerId,
+    ownerId: raw.ownerId,
     patientName: 'Format Enkripsi Tidak Dikenali',
     chiefComplaint: 'Versi enkripsi tidak kompatibel.',
     createdAtMs: raw.createdAtMs,
@@ -310,12 +326,11 @@ async function decryptServerRecord(
 }
 
 /**
- * Real-time SSE listener over fetch() with Authorization: Bearer header
- * (never exposes Bearer token in URL query params).
+ * Real-time facility-wide SSE listener + instant visibility/focus/online resync
+ * so every active device sees the exact same triage records in real time.
  */
 export function subscribeTriageRecords(params: {
   token: string;
-  ownerId: string;
   vaultKey: CryptoKey;
   onRecords: (records: SavedTriageRecord[]) => void;
   onSessionRevoked: () => void;
@@ -324,6 +339,37 @@ export function subscribeTriageRecords(params: {
   let active = true;
   let controller: AbortController | null = null;
   let retryTimer: number | null = null;
+
+  const decryptAndEmit = async (encryptedList: ServerEncryptedRecord[]) => {
+    const decrypted = await Promise.all(
+      encryptedList.map((item) => decryptServerRecord(item, params.vaultKey))
+    );
+    if (!active) return;
+    decrypted.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    params.onRecords(decrypted);
+  };
+
+  const fetchSnapshotNow = async () => {
+    if (!active) return;
+    try {
+      const res = await fetch('/api/triage', {
+        headers: { Authorization: `Bearer ${params.token}` },
+        cache: 'no-store',
+      });
+      if (res.status === 401 || res.status === 403) {
+        active = false;
+        params.onSessionRevoked();
+        return;
+      }
+      if (!res.ok) return;
+      const data = (await res.json()) as { records?: ServerEncryptedRecord[] };
+      if (Array.isArray(data.records)) {
+        await decryptAndEmit(data.records);
+      }
+    } catch {
+      // SSE retry handles transient network issues
+    }
+  };
 
   const processEventBlock = async (block: string) => {
     const lines = block.split(/\r?\n/);
@@ -350,14 +396,7 @@ export function subscribeTriageRecords(params: {
 
     if (eventName === 'records') {
       const encryptedList = JSON.parse(rawData) as ServerEncryptedRecord[];
-      const decrypted = await Promise.all(
-        encryptedList.map((item) =>
-          decryptServerRecord(item, params.ownerId, params.vaultKey)
-        )
-      );
-      if (!active) return;
-      decrypted.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-      params.onRecords(decrypted);
+      await decryptAndEmit(encryptedList);
     }
   };
 
@@ -407,15 +446,34 @@ export function subscribeTriageRecords(params: {
 
     if (active) {
       retryTimer = window.setTimeout(() => {
+        void fetchSnapshotNow();
         void connect();
-      }, 3000);
+      }, 1500);
     }
   };
 
+  const handleWakeSync = () => {
+    if (document.visibilityState === 'visible') {
+      void fetchSnapshotNow();
+    }
+  };
+
+  const handleOnline = () => {
+    void fetchSnapshotNow();
+  };
+
+  window.addEventListener('visibilitychange', handleWakeSync);
+  window.addEventListener('focus', handleOnline);
+  window.addEventListener('online', handleOnline);
+
+  void fetchSnapshotNow();
   void connect();
 
   return () => {
     active = false;
+    window.removeEventListener('visibilitychange', handleWakeSync);
+    window.removeEventListener('focus', handleOnline);
+    window.removeEventListener('online', handleOnline);
     if (retryTimer !== null) window.clearTimeout(retryTimer);
     controller?.abort();
   };
@@ -429,7 +487,7 @@ export async function saveNewTriageRecord(
 ): Promise<SavedTriageRecord> {
   const recordId = generateRecordId();
   const cleanData = sanitizeSensitivePayload({ ...form, id: recordId });
-  const aad = `${ownerId}:${recordId}`;
+  const aad = `record:${recordId}`;
   const { iv, encryptedPayload } = await encryptJsonPayload(
     vaultKey,
     aad,
@@ -479,7 +537,7 @@ export async function updateExistingTriageRecord(
     return saveNewTriageRecord(form, ownerId, vaultKey, token);
   }
   const cleanData = sanitizeSensitivePayload(form);
-  const aad = `${ownerId}:${form.id}`;
+  const aad = `record:${form.id}`;
   const { iv, encryptedPayload } = await encryptJsonPayload(
     vaultKey,
     aad,

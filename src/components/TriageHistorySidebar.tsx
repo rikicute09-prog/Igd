@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Eye,
   FilePlus2,
   ListChecks,
   Lock,
@@ -25,6 +26,7 @@ interface TriageHistorySidebarProps {
   onSignOut: () => void;
   onNewForm: () => void;
   onOpenAllRecordsMenu: () => void;
+  onViewRecord: (record: SavedTriageRecord) => void;
   onSelectRecord: (record: SavedTriageRecord) => void;
   onShareRecord: (record: TriageFormData, tab: 'whatsapp' | 'pdf') => void;
 }
@@ -38,6 +40,7 @@ export const TriageHistorySidebar: React.FC<TriageHistorySidebarProps> = ({
   onSignOut,
   onNewForm,
   onOpenAllRecordsMenu,
+  onViewRecord,
   onSelectRecord,
   onShareRecord,
 }) => {
@@ -202,7 +205,7 @@ export const TriageHistorySidebar: React.FC<TriageHistorySidebarProps> = ({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectRecord(rec)}
+                  onClick={() => onViewRecord(rec)}
                   className="text-left w-full space-y-1"
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -233,6 +236,15 @@ export const TriageHistorySidebar: React.FC<TriageHistorySidebarProps> = ({
                   </span>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onViewRecord(rec)}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-slate-700 hover:text-teal-800 hover:bg-slate-100 rounded"
+                      title="Lihat hasil lengkap"
+                    >
+                      <Eye className="w-3 h-3" />
+                      <span>Lihat</span>
+                    </button>
                     {!rec.decryptionError && !isLocked && (
                       <button
                         type="button"

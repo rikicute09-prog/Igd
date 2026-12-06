@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   CopyPlus,
   Download,
+  Eye,
   FilePlus2,
   Lock,
   MessageCircle,
@@ -26,6 +27,7 @@ interface SavedRecordsViewProps {
   records: SavedTriageRecord[];
   loading: boolean;
   onNewForm: () => void;
+  onViewRecord: (record: SavedTriageRecord) => void;
   onEditRecord: (record: SavedTriageRecord) => void;
   onDuplicateRecord: (record: SavedTriageRecord) => void;
   onShareRecord: (record: TriageFormData, tab: 'whatsapp' | 'pdf') => void;
@@ -37,6 +39,7 @@ export const SavedRecordsView: React.FC<SavedRecordsViewProps> = ({
   records,
   loading,
   onNewForm,
+  onViewRecord,
   onEditRecord,
   onDuplicateRecord,
   onShareRecord,
@@ -99,7 +102,7 @@ export const SavedRecordsView: React.FC<SavedRecordsViewProps> = ({
       <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
           <div className="flex items-center gap-2 text-xs text-slate-500">
-            <span>Sinkronisasi Real-Time Terenkripsi AES-256-GCM</span>
+            <span>Sinkronisasi Real-Time Lintas Perangkat</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               {records.length} pasien tersimpan
@@ -277,12 +280,18 @@ export const SavedRecordsView: React.FC<SavedRecordsViewProps> = ({
                         )}
                       </div>
 
-                      <h3 className="text-base font-semibold text-slate-900">
-                        {rec.patientName}{' '}
-                        <span className="text-xs font-normal text-slate-500">
-                          ({rec.patientGender})
-                        </span>
-                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => onViewRecord(rec)}
+                        className="text-left group block"
+                      >
+                        <h3 className="text-base font-semibold text-slate-900 group-hover:text-teal-800 transition-colors">
+                          {rec.patientName}{' '}
+                          <span className="text-xs font-normal text-slate-500">
+                            ({rec.patientGender})
+                          </span>
+                        </h3>
+                      </button>
 
                       <p className="text-sm text-slate-700">
                         {rec.chiefComplaint}
@@ -308,6 +317,15 @@ export const SavedRecordsView: React.FC<SavedRecordsViewProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                       {!rec.decryptionError && (
                         <>
+                          <button
+                            type="button"
+                            onClick={() => onViewRecord(rec)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Lihat Lengkap</span>
+                          </button>
+
                           <button
                             type="button"
                             disabled={isLocked}
