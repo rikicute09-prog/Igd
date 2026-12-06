@@ -124,15 +124,38 @@ export interface SavedTriageRecord extends TriageFormData {
   decryptionError?: boolean;
 }
 
-export interface ClinicianProfile {
-  uid: string;
+export type UserRole =
+  | 'super_admin'
+  | 'dokter'
+  | 'perawat'
+  | 'bidan'
+  | 'kepala_igd';
+
+export interface AppUser {
+  id: string;
+  username: string;
+  fullName: string;
+  role: UserRole;
   facilityName: string;
-  clinicianName: string;
-  clinicianRole: string;
   defaultShift: string;
-  encryptionSalt: string;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface VaultEnvelope {
+  clientSalt: string;
+  wrappedKey: string;
+  wrappedKeyIv: string;
   keyVerifierIv: string;
   keyVerifierCipher: string;
+}
+
+export interface AuthSession {
+  token: string;
+  user: AppUser;
+  vault: VaultEnvelope;
+  vaultKey: CryptoKey;
 }
 
 /**

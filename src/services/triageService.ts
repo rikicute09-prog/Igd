@@ -1,35 +1,27 @@
-import {
-  collection,
-  deleteDoc,
-  doc,
-  getDoc,
-  limit,
-  onSnapshot,
-  orderBy,
-  query,
-  serverTimestamp,
-  setDoc,
-  Timestamp,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
 import { calculatePediatricIap } from '../data/growthReference';
 import { createEmptyForm } from '../data/triageConfig';
-import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
-  ClinicianProfile,
   FIELD_LIMITS,
   SavedTriageRecord,
   TriageFormData,
 } from '../types/triage';
-import {
-  decryptJsonPayload,
-  encryptJsonPayload,
-} from '../utils/cryptoVault';
+import { decryptJsonPayload, encryptJsonPayload } from '../utils/cryptoVault';
 
-const COLLECTION_RECORDS = 'triageRecords';
-const COLLECTION_USERS = 'users';
 const ENCRYPTION_VERSION = 'aes-gcm-256-v1';
+
+interface ServerEncryptedRecord {
+  id: string;
+  ownerId: string;
+  encryptionVersion: string;
+  iv: string;
+  encryptedPayload: string;
+  triageLevel: TriageFormData['triageLevel'];
+  assessmentMode: TriageFormData['assessmentMode'];
+  caseCategory: TriageFormData['caseCategory'];
+  recordState: 'editable' | 'locked';
+  createdAtMs: number;
+  updatedAtMs: number;
+}
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
   if (!val) return '';
@@ -244,34 +236,25 @@ function generateRecordId(): string {
   return `tr_${Date.now()}_${hex}`;
 }
 
-async function decryptDocSnapshot(
-  rawData: Record<string, unknown>,
-  docId: string,
+async function decryptServerRecord(
+  raw: ServerEncryptedRecord,
   ownerId: string,
   vaultKey: CryptoKey
 ): Promise<SavedTriageRecord> {
   const base = createEmptyForm();
-  const createdAtMs =
-    rawData.createdAt instanceof Timestamp
-      ? rawData.createdAt.toMillis()
-      : Date.now();
-  const updatedAtMs =
-    rawData.updatedAt instanceof Timestamp
-      ? rawData.updatedAt.toMillis()
-      : Date.now();
 
   if (
-    rawData.encryptionVersion === ENCRYPTION_VERSION &&
-    typeof rawData.iv === 'string' &&
-    typeof rawData.encryptedPayload === 'string'
+    raw.encryptionVersion === ENCRYPTION_VERSION &&
+    typeof raw.iv === 'string' &&
+    typeof raw.encryptedPayload === 'string'
   ) {
     try {
-      const aad = `${ownerId}:${docId}`;
+      const aad = `${ownerId}:${raw.id}`;
       const decrypted = await decryptJsonPayload<TriageFormData>(
         vaultKey,
         aad,
-        rawData.iv,
-        rawData.encryptedPayload
+        raw.iv,
+        raw.encryptedPayload
       );
       return {
         ...base,
@@ -289,32 +272,26 @@ async function decryptDocSnapshot(
           ...base.obstetricData,
           ...(decrypted.obstetricData || {}),
         },
-        id: docId,
+        id: raw.id,
         ownerId,
-        recordState:
-          rawData.recordState === 'locked' ? 'locked' : 'editable',
-        createdAtMs,
-        updatedAtMs,
+        recordState: raw.recordState === 'locked' ? 'locked' : 'editable',
+        createdAtMs: raw.createdAtMs,
+        updatedAtMs: raw.updatedAtMs,
       };
     } catch {
       return {
         ...base,
-        id: docId,
+        id: raw.id,
         ownerId,
         patientName: 'Data Terenkripsi (Gagal Dekripsi)',
         chiefComplaint:
-          'Rekam ini tidak cocok dengan kunci enkripsi aktif.',
-        triageLevel:
-          (rawData.triageLevel as TriageFormData['triageLevel']) || 'hijau',
-        assessmentMode:
-          (rawData.assessmentMode as TriageFormData['assessmentMode']) ||
-          'dewasa',
-        caseCategory:
-          (rawData.caseCategory as TriageFormData['caseCategory']) || 'infeksi',
-        recordState:
-          rawData.recordState === 'locked' ? 'locked' : 'editable',
-        createdAtMs,
-        updatedAtMs,
+          'Rekam ini dienkripsi dengan kunci sebelumnya (tidak cocok dengan kunci aktif).',
+        triageLevel: raw.triageLevel || 'hijau',
+        assessmentMode: raw.assessmentMode || 'dewasa',
+        caseCategory: raw.caseCategory || 'infeksi',
+        recordState: raw.recordState === 'locked' ? 'locked' : 'editable',
+        createdAtMs: raw.createdAtMs,
+        updatedAtMs: raw.updatedAtMs,
         decryptionError: true,
       };
     }
@@ -322,91 +299,133 @@ async function decryptDocSnapshot(
 
   return {
     ...base,
-    id: docId,
+    id: raw.id,
     ownerId,
-    patientName: 'Format Data Lama',
-    chiefComplaint: 'Dokumen tidak menggunakan skema enkripsi v1.',
-    createdAtMs,
-    updatedAtMs,
+    patientName: 'Format Enkripsi Tidak Dikenali',
+    chiefComplaint: 'Versi enkripsi tidak kompatibel.',
+    createdAtMs: raw.createdAtMs,
+    updatedAtMs: raw.updatedAtMs,
     decryptionError: true,
   };
 }
 
 /**
- * Real-time Firestore listener (onSnapshot) with automatic AES-256-GCM decryption in memory.
+ * Real-time SSE listener over fetch() with Authorization: Bearer header
+ * (never exposes Bearer token in URL query params).
  */
-export function subscribeTriageRecords(
-  ownerId: string,
-  vaultKey: CryptoKey,
-  onRecords: (records: SavedTriageRecord[]) => void,
-  onError: (err: unknown) => void
-): () => void {
+export function subscribeTriageRecords(params: {
+  token: string;
+  ownerId: string;
+  vaultKey: CryptoKey;
+  onRecords: (records: SavedTriageRecord[]) => void;
+  onSessionRevoked: () => void;
+  onError: (err: unknown) => void;
+}): () => void {
   let active = true;
-  let fallbackUnsubscribe: (() => void) | null = null;
+  let controller: AbortController | null = null;
+  let retryTimer: number | null = null;
 
-  const primaryQ = query(
-    collection(db, COLLECTION_RECORDS),
-    where('ownerId', '==', ownerId),
-    orderBy('updatedAt', 'desc'),
-    limit(50)
-  );
+  const processEventBlock = async (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = 'message';
+    const dataLines: string[] = [];
 
-  const handleSnap = async (
-    docs: { id: string; data: () => Record<string, unknown> }[]
-  ) => {
-    const decrypted = await Promise.all(
-      docs.map((d) => decryptDocSnapshot(d.data(), d.id, ownerId, vaultKey))
-    );
-    if (!active) return;
-    decrypted.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
-    onRecords(decrypted);
+    for (const line of lines) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+
+    if (!dataLines.length) return;
+    const rawData = dataLines.join('\n');
+
+    if (eventName === 'revoked') {
+      active = false;
+      params.onSessionRevoked();
+      return;
+    }
+
+    if (eventName === 'records') {
+      const encryptedList = JSON.parse(rawData) as ServerEncryptedRecord[];
+      const decrypted = await Promise.all(
+        encryptedList.map((item) =>
+          decryptServerRecord(item, params.ownerId, params.vaultKey)
+        )
+      );
+      if (!active) return;
+      decrypted.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+      params.onRecords(decrypted);
+    }
   };
 
-  const primaryUnsub = onSnapshot(
-    primaryQ,
-    (snapshot) => {
-      void handleSnap(snapshot.docs);
-    },
-    (error) => {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (msg.toLowerCase().includes('index')) {
-        const fallbackQ = query(
-          collection(db, COLLECTION_RECORDS),
-          where('ownerId', '==', ownerId),
-          limit(50)
-        );
-        fallbackUnsubscribe = onSnapshot(
-          fallbackQ,
-          (snap) => {
-            void handleSnap(snap.docs);
-          },
-          (fallbackErr) => {
-            onError(fallbackErr);
-            handleFirestoreError(
-              fallbackErr,
-              OperationType.LIST,
-              COLLECTION_RECORDS
-            );
-          }
-        );
+  const connect = async () => {
+    if (!active) return;
+    controller = new AbortController();
+
+    try {
+      const response = await fetch('/api/triage/stream', {
+        headers: {
+          Authorization: `Bearer ${params.token}`,
+          Accept: 'text/event-stream',
+        },
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+
+      if (response.status === 401 || response.status === 403) {
+        active = false;
+        params.onSessionRevoked();
         return;
       }
-      onError(error);
-      handleFirestoreError(error, OperationType.LIST, COLLECTION_RECORDS);
+
+      if (!response.ok || !response.body) {
+        throw new Error(`Stream connection failed (${response.status})`);
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (active) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split(/\r?\n\r?\n/);
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          await processEventBlock(block);
+        }
+      }
+    } catch (err) {
+      if (!active) return;
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      params.onError(err);
     }
-  );
+
+    if (active) {
+      retryTimer = window.setTimeout(() => {
+        void connect();
+      }, 3000);
+    }
+  };
+
+  void connect();
 
   return () => {
     active = false;
-    primaryUnsub();
-    if (fallbackUnsubscribe) fallbackUnsubscribe();
+    if (retryTimer !== null) window.clearTimeout(retryTimer);
+    controller?.abort();
   };
 }
 
 export async function saveNewTriageRecord(
   form: TriageFormData,
   ownerId: string,
-  vaultKey: CryptoKey
+  vaultKey: CryptoKey,
+  token: string
 ): Promise<SavedTriageRecord> {
   const recordId = generateRecordId();
   const cleanData = sanitizeSensitivePayload({ ...form, id: recordId });
@@ -417,40 +436,47 @@ export async function saveNewTriageRecord(
     cleanData
   );
 
-  const path = `${COLLECTION_RECORDS}/${recordId}`;
-  try {
-    await setDoc(doc(db, COLLECTION_RECORDS, recordId), {
+  const res = await fetch('/api/triage', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
       id: recordId,
-      ownerId,
       encryptionVersion: ENCRYPTION_VERSION,
       iv,
       encryptedPayload,
       triageLevel: cleanData.triageLevel,
       assessmentMode: cleanData.assessmentMode,
       caseCategory: cleanData.caseCategory,
-      recordState: 'editable',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-    const now = Date.now();
-    return {
-      ...cleanData,
-      ownerId,
-      createdAtMs: now,
-      updatedAtMs: now,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, path);
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    record?: ServerEncryptedRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.record) {
+    throw new Error(data.error || 'Gagal menyimpan data triase.');
   }
+
+  return {
+    ...cleanData,
+    ownerId,
+    createdAtMs: data.record.createdAtMs,
+    updatedAtMs: data.record.updatedAtMs,
+  };
 }
 
 export async function updateExistingTriageRecord(
   form: TriageFormData,
   ownerId: string,
-  vaultKey: CryptoKey
+  vaultKey: CryptoKey,
+  token: string
 ): Promise<SavedTriageRecord> {
   if (!form.id) {
-    return saveNewTriageRecord(form, ownerId, vaultKey);
+    return saveNewTriageRecord(form, ownerId, vaultKey, token);
   }
   const cleanData = sanitizeSensitivePayload(form);
   const aad = `${ownerId}:${form.id}`;
@@ -459,141 +485,67 @@ export async function updateExistingTriageRecord(
     aad,
     cleanData
   );
-  const path = `${COLLECTION_RECORDS}/${form.id}`;
 
-  try {
-    await updateDoc(doc(db, COLLECTION_RECORDS, form.id), {
+  const res = await fetch(`/api/triage/${encodeURIComponent(form.id)}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({
+      id: form.id,
+      encryptionVersion: ENCRYPTION_VERSION,
       iv,
       encryptedPayload,
       triageLevel: cleanData.triageLevel,
       assessmentMode: cleanData.assessmentMode,
       caseCategory: cleanData.caseCategory,
-      updatedAt: serverTimestamp(),
-    });
-    const now = Date.now();
-    return {
-      ...cleanData,
-      ownerId,
-      createdAtMs: now,
-      updatedAtMs: now,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    }),
+  });
+
+  const data = (await res.json().catch(() => ({}))) as {
+    record?: ServerEncryptedRecord;
+    error?: string;
+  };
+  if (!res.ok || !data.record) {
+    throw new Error(data.error || 'Gagal memperbarui data triase.');
   }
+
+  return {
+    ...cleanData,
+    ownerId,
+    createdAtMs: data.record.createdAtMs,
+    updatedAtMs: data.record.updatedAtMs,
+  };
 }
 
-export async function lockTriageRecord(recordId: string): Promise<void> {
-  const path = `${COLLECTION_RECORDS}/${recordId}`;
-  try {
-    await updateDoc(doc(db, COLLECTION_RECORDS, recordId), {
-      recordState: 'locked',
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
-  }
-}
-
-export async function deleteTriageRecord(recordId: string): Promise<void> {
-  const path = `${COLLECTION_RECORDS}/${recordId}`;
-  try {
-    await deleteDoc(doc(db, COLLECTION_RECORDS, recordId));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
-}
-
-export async function loadClinicianProfile(
-  uid: string
-): Promise<ClinicianProfile | null> {
-  const path = `${COLLECTION_USERS}/${uid}`;
-  try {
-    const snap = await getDoc(doc(db, COLLECTION_USERS, uid));
-    if (!snap.exists()) return null;
-    const data = snap.data();
-    return {
-      uid: String(data.uid || uid),
-      facilityName: String(data.facilityName || ''),
-      clinicianName: String(data.clinicianName || ''),
-      clinicianRole: String(data.clinicianRole || ''),
-      defaultShift: String(data.defaultShift || 'Pagi'),
-      encryptionSalt: String(data.encryptionSalt || ''),
-      keyVerifierIv: String(data.keyVerifierIv || ''),
-      keyVerifierCipher: String(data.keyVerifierCipher || ''),
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.GET, path);
-  }
-}
-
-export async function saveVaultSetupInProfile(params: {
-  uid: string;
-  facilityName: string;
-  clinicianName: string;
-  clinicianRole: string;
-  defaultShift: string;
-  encryptionSalt: string;
-  keyVerifierIv: string;
-  keyVerifierCipher: string;
-}): Promise<void> {
-  const path = `${COLLECTION_USERS}/${params.uid}`;
-  try {
-    const existing = await getDoc(doc(db, COLLECTION_USERS, params.uid));
-    if (!existing.exists()) {
-      await setDoc(doc(db, COLLECTION_USERS, params.uid), {
-        uid: params.uid,
-        facilityName: clampStr(params.facilityName, FIELD_LIMITS.facilityName),
-        clinicianName: clampStr(
-          params.clinicianName,
-          FIELD_LIMITS.clinicianName
-        ),
-        clinicianRole: clampStr(
-          params.clinicianRole,
-          FIELD_LIMITS.clinicianRole
-        ),
-        defaultShift: clampStr(params.defaultShift, FIELD_LIMITS.shift),
-        encryptionSalt: params.encryptionSalt,
-        keyVerifierIv: params.keyVerifierIv,
-        keyVerifierCipher: params.keyVerifierCipher,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(doc(db, COLLECTION_USERS, params.uid), {
-        encryptionSalt: params.encryptionSalt,
-        keyVerifierIv: params.keyVerifierIv,
-        keyVerifierCipher: params.keyVerifierCipher,
-        updatedAt: serverTimestamp(),
-      });
+export async function lockTriageRecord(
+  recordId: string,
+  token: string
+): Promise<void> {
+  const res = await fetch(
+    `/api/triage/${encodeURIComponent(recordId)}/lock`,
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
     }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+  );
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Gagal mengunci rekam.');
   }
 }
 
-export async function saveClinicianMetadata(profile: {
-  uid: string;
-  facilityName: string;
-  clinicianName: string;
-  clinicianRole: string;
-  defaultShift: string;
-}): Promise<void> {
-  const path = `${COLLECTION_USERS}/${profile.uid}`;
-  try {
-    await updateDoc(doc(db, COLLECTION_USERS, profile.uid), {
-      facilityName: clampStr(profile.facilityName, FIELD_LIMITS.facilityName),
-      clinicianName: clampStr(
-        profile.clinicianName,
-        FIELD_LIMITS.clinicianName
-      ),
-      clinicianRole: clampStr(
-        profile.clinicianRole,
-        FIELD_LIMITS.clinicianRole
-      ),
-      defaultShift: clampStr(profile.defaultShift, FIELD_LIMITS.shift),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+export async function deleteTriageRecord(
+  recordId: string,
+  token: string
+): Promise<void> {
+  const res = await fetch(`/api/triage/${encodeURIComponent(recordId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(data.error || 'Gagal menghapus rekam.');
   }
 }

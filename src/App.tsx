@@ -1,27 +1,19 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  onAuthStateChanged,
-  signInWithPopup,
-  signOut,
-  User,
-} from 'firebase/auth';
-import { auth, googleProvider } from './firebase';
-import {
   createEmptyForm,
   evaluateTriageRecommendation,
   getLocalDatetimeString,
 } from './data/triageConfig';
+import { updateOwnProfile } from './services/authService';
 import {
   deleteTriageRecord,
-  loadClinicianProfile,
   lockTriageRecord,
-  saveClinicianMetadata,
   saveNewTriageRecord,
   subscribeTriageRecords,
   updateExistingTriageRecord,
 } from './services/triageService';
 import {
-  ClinicianProfile,
+  AuthSession,
   SavedTriageRecord,
   TriageFormData,
 } from './types/triage';
@@ -30,6 +22,7 @@ import { SecurityAuthGate } from './components/SecurityAuthGate';
 import { TriageHistorySidebar } from './components/TriageHistorySidebar';
 import { TriageFormWorkspace } from './components/TriageFormWorkspace';
 import { SavedRecordsView } from './components/SavedRecordsView';
+import { SuperAdminUsersView } from './components/SuperAdminUsersView';
 import { ShareAndDocModal } from './components/ShareAndDocModal';
 
 const LEGACY_STORAGE_KEYS = [
@@ -37,6 +30,14 @@ const LEGACY_STORAGE_KEYS = [
   'triasemed_igd_draft_v2',
 ];
 const INACTIVITY_LOCK_MS = 15 * 60 * 1000; // 15 minutes auto-lock
+
+const ROLE_DISPLAY: Record<string, string> = {
+  super_admin: 'Super Admin IGD',
+  dokter: 'Dokter Jaga IGD',
+  perawat: 'Perawat Triase IGD',
+  bidan: 'Bidan PONEK',
+  kepala_igd: 'Kepala Shift IGD',
+};
 
 function clearLegacyBrowserDrafts() {
   try {
@@ -49,15 +50,12 @@ function clearLegacyBrowserDrafts() {
 }
 
 function TriageAppContent() {
-  const [user, setUser] = useState<User | null>(null);
-  const [authReady, setAuthReady] = useState(false);
-  const [profile, setProfile] = useState<ClinicianProfile | null>(null);
-  const [loadingProfile, setLoadingProfile] = useState(false);
-
-  // In-memory only AES-256-GCM CryptoKey (never written to storage)
-  const [vaultKey, setVaultKey] = useState<CryptoKey | null>(null);
-
-  const [activeView, setActiveView] = useState<'form' | 'records'>('form');
+  // Entire authenticated session (Bearer token + non-extractable AES-256-GCM vaultKey)
+  // lives strictly in React memory and is wiped on lock, logout, or timeout.
+  const [session, setSession] = useState<AuthSession | null>(null);
+  const [activeView, setActiveView] = useState<'form' | 'records' | 'admin'>(
+    'form'
+  );
   const [records, setRecords] = useState<SavedTriageRecord[]>([]);
   const [loadingRecords, setLoadingRecords] = useState(false);
 
@@ -89,97 +87,61 @@ function TriageAppContent() {
     []
   );
 
-  // Wipe any legacy unencrypted drafts on mount
+  // Wipe any legacy unencrypted browser drafts on mount
   useEffect(() => {
     clearLegacyBrowserDrafts();
   }, []);
 
-  // Wipe sensitive in-memory state when locking or signing out
-  const wipeSensitiveMemory = useCallback(() => {
-    setVaultKey(null);
+  const wipeSensitiveSession = useCallback(() => {
+    setSession(null);
     setRecords([]);
     setForm(createEmptyForm());
+    setActiveView('form');
     setShareModal({ open: false, tab: 'whatsapp', targetRecord: null });
     clearLegacyBrowserDrafts();
   }, []);
 
-  // Auth listener
+  // Real-time SSE subscription gated strictly on active authenticated session
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
-
-      if (!nextUser) {
-        setProfile(null);
-        wipeSensitiveMemory();
-        return;
-      }
-
-      setLoadingProfile(true);
-      try {
-        const loadedProfile = await loadClinicianProfile(nextUser.uid);
-        setProfile(loadedProfile);
-        if (loadedProfile) {
-          setForm((prev) => ({
-            ...prev,
-            facilityName: prev.facilityName || loadedProfile.facilityName,
-            clinicianName:
-              prev.clinicianName ||
-              loadedProfile.clinicianName ||
-              nextUser.displayName ||
-              '',
-            clinicianRole: prev.clinicianRole || loadedProfile.clinicianRole,
-            shift: prev.shift || loadedProfile.defaultShift,
-          }));
-        } else if (nextUser.displayName) {
-          setForm((prev) => ({
-            ...prev,
-            clinicianName: prev.clinicianName || nextUser.displayName || '',
-          }));
-        }
-      } catch (err) {
-        console.error(err);
-        showToast('error', 'Gagal memuat profil keamanan akun.');
-      } finally {
-        setLoadingProfile(false);
-      }
-    });
-    return unsubscribe;
-  }, [showToast, wipeSensitiveMemory]);
-
-  // Real-time Firestore onSnapshot listener (gated on authReady, verified user, and unlocked vaultKey)
-  useEffect(() => {
-    if (!authReady || !user?.uid || !vaultKey) return;
+    if (!session) return;
     setLoadingRecords(true);
     let initialLoaded = false;
 
-    const unsubscribe = subscribeTriageRecords(
-      user.uid,
-      vaultKey,
-      (decryptedRecords) => {
+    const unsubscribe = subscribeTriageRecords({
+      token: session.token,
+      ownerId: session.user.id,
+      vaultKey: session.vaultKey,
+      onRecords: (decryptedRecords) => {
         setRecords(decryptedRecords);
         if (!initialLoaded) {
           initialLoaded = true;
           setLoadingRecords(false);
         }
       },
-      (error) => {
-        console.error(error);
+      onSessionRevoked: () => {
         setLoadingRecords(false);
-        showToast('error', 'Koneksi real-time data triase terganggu.');
-      }
-    );
+        wipeSensitiveSession();
+        showToast(
+          'error',
+          'Sesi berakhir atau dinonaktifkan oleh Super Admin. Silakan masuk kembali.'
+        );
+      },
+      onError: (err) => {
+        console.error(err);
+        setLoadingRecords(false);
+      },
+    });
 
     return () => {
       unsubscribe();
     };
-  }, [authReady, user?.uid, vaultKey, showToast]);
+  }, [session, wipeSensitiveSession, showToast]);
 
-  // Inactivity auto-lock timer to prevent unauthorized access on shared ER terminals
+  // 15-minute inactivity auto-lock for shared ER terminals
   useEffect(() => {
-    if (!vaultKey) return;
+    if (!session) return;
     let timer = window.setTimeout(() => {
-      wipeSensitiveMemory();
+      wipeSensitiveSession();
       showToast(
         'info',
         'Sesi dikunci otomatis setelah 15 menit tidak aktif demi keamanan data pasien.'
@@ -189,7 +151,7 @@ function TriageAppContent() {
     const resetTimer = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        wipeSensitiveMemory();
+        wipeSensitiveSession();
         showToast(
           'info',
           'Sesi dikunci otomatis setelah 15 menit tidak aktif demi keamanan data pasien.'
@@ -204,7 +166,7 @@ function TriageAppContent() {
       window.removeEventListener('pointerdown', resetTimer);
       window.removeEventListener('keydown', resetTimer);
     };
-  }, [vaultKey, wipeSensitiveMemory, showToast]);
+  }, [session, wipeSensitiveSession, showToast]);
 
   const evaluation = useMemo(() => evaluateTriageRecommendation(form), [form]);
 
@@ -216,61 +178,34 @@ function TriageAppContent() {
     [form, evaluation.recommendedLevel]
   );
 
-  const handleSignIn = async () => {
-    try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      showToast(
-        'success',
-        `Masuk sebagai ${cred.user.displayName || cred.user.email}`
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        showToast('error', 'Gagal masuk dengan Google. Silakan coba kembali.');
-      }
-    }
+  const handleAuthenticated = (nextSession: AuthSession) => {
+    setSession(nextSession);
+    setForm(
+      createEmptyForm({
+        facilityName: nextSession.user.facilityName,
+        clinicianName: nextSession.user.fullName,
+        clinicianRole:
+          ROLE_DISPLAY[nextSession.user.role] || 'Perawat Triase IGD',
+        shift: nextSession.user.defaultShift || 'Pagi',
+      })
+    );
+    setActiveView('form');
+    showToast(
+      'success',
+      `Selamat datang, ${nextSession.user.fullName} (@${nextSession.user.username}).`
+    );
   };
 
-  const handleSignOut = async () => {
-    wipeSensitiveMemory();
-    await signOut(auth);
-    showToast('info', 'Anda telah keluar dan memori data pasien dibersihkan.');
+  const handleSignOut = () => {
+    wipeSensitiveSession();
+    showToast('info', 'Sesi ditutup dan memori data pasien dibersihkan.');
   };
 
-  const handleLockSession = () => {
-    wipeSensitiveMemory();
-    showToast('info', 'Brankas data pasien dikunci.');
-  };
-
-  // Gate entire clinical workspace behind verified login + unlocked AES-256-GCM vault
-  if (!authReady || !user || !vaultKey) {
+  // Gate entire clinical workspace behind Username + Password login
+  if (!session) {
     return (
       <>
-        <SecurityAuthGate
-          authReady={authReady}
-          user={user}
-          profile={profile}
-          loadingProfile={loadingProfile}
-          onSignIn={handleSignIn}
-          onSignOut={handleSignOut}
-          onUnlocked={(key, updatedProfile) => {
-            if (updatedProfile) {
-              setProfile(updatedProfile);
-              setForm((prev) => ({
-                ...prev,
-                facilityName:
-                  prev.facilityName || updatedProfile.facilityName,
-                clinicianName:
-                  prev.clinicianName || updatedProfile.clinicianName,
-                clinicianRole:
-                  prev.clinicianRole || updatedProfile.clinicianRole,
-                shift: prev.shift || updatedProfile.defaultShift,
-              }));
-            }
-            setVaultKey(key);
-            showToast('success', 'Brankas enkripsi dibuka. Sinkronisasi real-time aktif.');
-          }}
-        />
+        <SecurityAuthGate onAuthenticated={handleAuthenticated} />
         {toast && (
           <div
             role="status"
@@ -321,8 +256,9 @@ function TriageAppContent() {
       if (form.id) {
         const updated = await updateExistingTriageRecord(
           payloadToSave,
-          user.uid,
-          vaultKey
+          session.user.id,
+          session.vaultKey,
+          session.token
         );
         showToast(
           'success',
@@ -331,8 +267,9 @@ function TriageAppContent() {
       } else {
         const created = await saveNewTriageRecord(
           payloadToSave,
-          user.uid,
-          vaultKey
+          session.user.id,
+          session.vaultKey,
+          session.token
         );
         setForm((prev) => ({ ...prev, id: created.id }));
         showToast(
@@ -341,18 +278,22 @@ function TriageAppContent() {
         );
       }
 
-      await saveClinicianMetadata({
-        uid: user.uid,
-        facilityName: form.facilityName,
-        clinicianName: form.clinicianName,
-        clinicianRole: form.clinicianRole,
-        defaultShift: form.shift,
-      });
+      if (form.facilityName !== session.user.facilityName) {
+        const updatedUser = await updateOwnProfile(session.token, {
+          facilityName: form.facilityName,
+          fullName: form.clinicianName || session.user.fullName,
+          defaultShift: form.shift,
+        });
+        setSession((prev) =>
+          prev ? { ...prev, user: updatedUser } : prev
+        );
+      }
     } catch (err) {
-      console.error(err);
       showToast(
         'error',
-        'Gagal mengenkripsi atau menyimpan data ke database.'
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengenkripsi atau menyimpan data.'
       );
     } finally {
       setSaving(false);
@@ -363,15 +304,13 @@ function TriageAppContent() {
     setValidationErrors({});
     setForm((prev) =>
       createEmptyForm({
-        facilityName: prev.facilityName || profile?.facilityName || '',
-        clinicianName:
-          prev.clinicianName ||
-          profile?.clinicianName ||
-          user.displayName ||
-          '',
+        facilityName: prev.facilityName || session.user.facilityName || '',
+        clinicianName: prev.clinicianName || session.user.fullName || '',
         clinicianRole:
-          prev.clinicianRole || profile?.clinicianRole || 'Perawat Triase IGD',
-        shift: prev.shift || profile?.defaultShift || 'Pagi',
+          prev.clinicianRole ||
+          ROLE_DISPLAY[session.user.role] ||
+          'Perawat Triase IGD',
+        shift: prev.shift || session.user.defaultShift || 'Pagi',
       })
     );
     setActiveView('form');
@@ -380,11 +319,17 @@ function TriageAppContent() {
 
   const handleSelectRecord = (rec: SavedTriageRecord) => {
     if (rec.decryptionError) {
-      showToast('error', 'Rekam ini tidak dapat didekripsi dengan kunci aktif.');
+      showToast(
+        'error',
+        'Rekam ini tidak dapat didekripsi dengan kunci password aktif.'
+      );
       return;
     }
     if (rec.recordState === 'locked') {
-      showToast('info', 'Rekam terkunci. Anda dapat membagikan atau mengunduh PDF dari Menu Data.');
+      showToast(
+        'info',
+        'Rekam terkunci. Anda dapat membagikan atau mengunduh PDF dari Menu Data.'
+      );
       setActiveView('records');
       return;
     }
@@ -411,7 +356,7 @@ function TriageAppContent() {
   };
 
   const handleLockRecord = async (recordId: string) => {
-    await lockTriageRecord(recordId);
+    await lockTriageRecord(recordId, session.token);
     if (form.id === recordId) {
       setForm((prev) => ({ ...prev, recordState: 'locked' }));
     }
@@ -419,7 +364,7 @@ function TriageAppContent() {
   };
 
   const handleDeleteRecord = async (recordId: string) => {
-    await deleteTriageRecord(recordId);
+    await deleteTriageRecord(recordId, session.token);
     if (form.id === recordId) {
       handleNewForm();
     }
@@ -469,6 +414,19 @@ function TriageAppContent() {
             >
               Data Triase ({records.length})
             </button>
+            {session.user.role === 'super_admin' && (
+              <button
+                type="button"
+                onClick={() => setActiveView('admin')}
+                className={`whitespace-nowrap shrink-0 transition-colors ${
+                  activeView === 'admin'
+                    ? 'text-teal-800 font-semibold underline underline-offset-4'
+                    : 'hover:text-slate-900'
+                }`}
+              >
+                Kelola Akun
+              </button>
+            )}
             <button
               type="button"
               onClick={() =>
@@ -480,10 +438,10 @@ function TriageAppContent() {
             </button>
             <button
               type="button"
-              onClick={handleLockSession}
+              onClick={handleSignOut}
               className="hidden md:inline-block hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
             >
-              Kunci Sesi
+              Keluar
             </button>
           </nav>
 
@@ -503,7 +461,13 @@ function TriageAppContent() {
 
       {/* Main Workspace */}
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {activeView === 'records' ? (
+        {activeView === 'admin' && session.user.role === 'super_admin' ? (
+          <SuperAdminUsersView
+            token={session.token}
+            currentUser={session.user}
+            onNotify={showToast}
+          />
+        ) : activeView === 'records' ? (
           <SavedRecordsView
             records={records}
             loading={loadingRecords}
@@ -517,11 +481,11 @@ function TriageAppContent() {
         ) : (
           <div className="flex flex-col lg:flex-row items-start gap-6">
             <TriageHistorySidebar
-              user={user}
+              user={session.user}
               records={records}
               loading={loadingRecords}
               activeRecordId={form.id}
-              onLockSession={handleLockSession}
+              onLockSession={handleSignOut}
               onSignOut={handleSignOut}
               onNewForm={handleNewForm}
               onOpenAllRecordsMenu={() => setActiveView('records')}
@@ -555,8 +519,7 @@ function TriageAppContent() {
       <footer className="border-t border-slate-200 bg-white mt-8 no-print">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-4 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>
-            TriaseMed IGD — Enkripsi Ujung-ke-Ujung AES-256-GCM · Sinkronisasi
-            Real-Time
+            TriaseMed IGD — Enkripsi AES-256-GCM · Akses Terkelola Super Admin
           </span>
           <span>
             Gunakan sesuai protokol klinis fasilitas kesehatan setempat

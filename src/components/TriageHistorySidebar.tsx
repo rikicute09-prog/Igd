@@ -1,5 +1,4 @@
 import React, { useMemo, useState } from 'react';
-import { User } from 'firebase/auth';
 import {
   FilePlus2,
   ListChecks,
@@ -10,10 +9,15 @@ import {
   Search,
 } from 'lucide-react';
 import { AGE_GROUPS, TRIAGE_LEVELS } from '../data/triageConfig';
-import { SavedTriageRecord, TriageFormData, TriageLevel } from '../types/triage';
+import {
+  AppUser,
+  SavedTriageRecord,
+  TriageFormData,
+  TriageLevel,
+} from '../types/triage';
 
 interface TriageHistorySidebarProps {
-  user: User;
+  user: AppUser;
   records: SavedTriageRecord[];
   loading: boolean;
   activeRecordId: string;
@@ -77,18 +81,18 @@ export const TriageHistorySidebar: React.FC<TriageHistorySidebarProps> = ({
           <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <p className="text-xs font-medium text-slate-900 truncate">
-                {user.displayName || 'Petugas Medis'}
+                {user.fullName}
               </p>
-              <p className="text-[11px] text-slate-500 truncate">
-                {user.email}
+              <p className="text-[11px] font-mono text-slate-500 truncate">
+                @{user.username} · {user.role === 'super_admin' ? 'Super Admin' : user.role}
               </p>
             </div>
             <button
               type="button"
               onClick={onSignOut}
               className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-md transition-colors shrink-0"
-              title="Keluar akun"
-              aria-label="Keluar akun"
+              title="Keluar & kunci"
+              aria-label="Keluar & kunci"
             >
               <LogOut className="w-3.5 h-3.5" />
             </button>
