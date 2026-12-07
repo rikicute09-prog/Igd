@@ -15,6 +15,7 @@ import {
   exportTriagePdf,
   formatMedicalDocumentText,
   formatWhatsAppMessage,
+  LETTERHEAD_IMAGE_PATH,
 } from '../utils/exportAndShare';
 
 interface ShareAndDocModalProps {
@@ -56,6 +57,7 @@ export const ShareAndDocModal: React.FC<ShareAndDocModalProps> = ({
   const [docText, setDocText] = useState('');
   const [pdfAddendum, setPdfAddendum] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [exportingType, setExportingType] = useState<'pdf' | 'doc' | null>(null);
 
   const effectiveRecord = useMemo<TriageFormData>(() => {
     if (!maskPii) return record;
@@ -216,6 +218,22 @@ export const ShareAndDocModal: React.FC<ShareAndDocModalProps> = ({
             </>
           ) : (
             <>
+              <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-teal-800">
+                  <span>Kop Hasil Cetak Aktif (PDF & Word)</span>
+                  <span className="text-slate-500 font-normal">
+                    Terpasang otomatis di bagian atas dokumen
+                  </span>
+                </div>
+                <div className="border border-slate-200 rounded overflow-hidden bg-white p-1.5">
+                  <img
+                    src={LETTERHEAD_IMAGE_PATH}
+                    alt="Kop Resmi Kemenkes RSP Goenawan Partowidigdo"
+                    className="w-full h-auto max-h-24 object-contain mx-auto"
+                  />
+                </div>
+              </div>
+
               <div className="bg-slate-50 border border-slate-200 rounded-lg p-3.5 text-xs text-slate-700 leading-relaxed">
                 PDF menggunakan teks vektor terstruktur sehingga dapat disalin
                 atau diedit di editor PDF maupun SIMRS. Anda juga dapat
@@ -313,19 +331,43 @@ export const ShareAndDocModal: React.FC<ShareAndDocModalProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => exportEditableWordDoc(effectiveRecord, docText)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors whitespace-nowrap"
+                disabled={exportingType !== null}
+                onClick={async () => {
+                  setExportingType('doc');
+                  try {
+                    await exportEditableWordDoc(effectiveRecord, docText);
+                  } finally {
+                    setExportingType(null);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <FileText className="w-3.5 h-3.5" />
-                <span>Unduh Word (.doc)</span>
+                <span>
+                  {exportingType === 'doc'
+                    ? 'Menyiapkan Word...'
+                    : 'Unduh Word (.doc)'}
+                </span>
               </button>
               <button
                 type="button"
-                onClick={() => exportTriagePdf(effectiveRecord, pdfAddendum)}
-                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap"
+                disabled={exportingType !== null}
+                onClick={async () => {
+                  setExportingType('pdf');
+                  try {
+                    await exportTriagePdf(effectiveRecord, pdfAddendum);
+                  } finally {
+                    setExportingType(null);
+                  }
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-50 transition-colors whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
-                <span>Unduh PDF Resmi</span>
+                <span>
+                  {exportingType === 'pdf'
+                    ? 'Menyiapkan PDF...'
+                    : 'Unduh PDF Resmi'}
+                </span>
               </button>
             </>
           )}

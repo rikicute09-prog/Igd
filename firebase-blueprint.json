@@ -189,6 +189,72 @@
         "updatedAt"
       ]
     },
+    "StaffUser": {
+      "title": "StaffUser",
+      "description": "Akun petugas IGD berbasis username dan password yang dibuat dan dikelola oleh Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_.-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 128
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["dokter", "perawat", "bidan", "kepala_igd"]
+        },
+        "defaultShift": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "addedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "email",
+        "fullName",
+        "role",
+        "defaultShift",
+        "isActive",
+        "addedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "TriageRecord": {
       "title": "TriageRecord",
       "description": "Rekam pengkajian triase IGD terenkripsi AES-256-GCM tersimpan permanen & real-time di Firestore.",
@@ -286,6 +352,12 @@
         "$ref": "#/entities/AuthorizedStaff"
       },
       "description": "Daftar email Google petugas aktif yang diberi akses oleh Super Admin."
+    },
+    "/staffUsers/{staffUid}": {
+      "schema": {
+        "$ref": "#/entities/StaffUser"
+      },
+      "description": "Daftar akun username dan password petugas penginput yang dikelola oleh Super Admin."
     },
     "/facilities/{facilityId}": {
       "schema": {

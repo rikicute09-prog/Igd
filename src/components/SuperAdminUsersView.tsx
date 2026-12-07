@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  Eye,
+  EyeOff,
+  KeyRound,
   ShieldCheck,
   Trash2,
   UserCheck,
@@ -7,17 +10,13 @@ import {
   UserX,
 } from 'lucide-react';
 import {
-  addOrUpdateAuthorizedStaff,
-  listAuthorizedStaff,
-  removeAuthorizedStaff,
+  createStaffUserAccount,
+  listStaffUsers,
+  removeStaffUser,
   SUPER_ADMIN_EMAIL,
-  toggleAuthorizedStaffStatus,
+  toggleStaffUserStatus,
 } from '../services/authService';
-import {
-  AppUser,
-  AuthorizedStaffEntry,
-  UserRole,
-} from '../types/triage';
+import { AppUser, StaffUserAccount, UserRole } from '../types/triage';
 
 interface SuperAdminUsersViewProps {
   currentUser: AppUser;
@@ -36,31 +35,31 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
   currentUser,
   onNotify,
 }) => {
-  const [staffList, setStaffList] = useState<AuthorizedStaffEntry[]>([]);
+  const [staffList, setStaffList] = useState<StaffUserAccount[]>([]);
   const [loading, setLoading] = useState(true);
 
-  const [email, setEmail] = useState('');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [fullName, setFullName] = useState('');
   const [role, setRole] = useState<Exclude<UserRole, 'super_admin'>>('perawat');
   const [defaultShift, setDefaultShift] = useState('Pagi');
   const [submitting, setSubmitting] = useState(false);
 
-  const [confirmDeleteEmail, setConfirmDeleteEmail] = useState<string | null>(
-    null
-  );
-  const [busyEmail, setBusyEmail] = useState<string | null>(null);
+  const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
 
   const loadStaff = useCallback(async () => {
     setLoading(true);
     try {
-      const list = await listAuthorizedStaff();
+      const list = await listStaffUsers();
       setStaffList(list);
     } catch (err) {
       onNotify(
         'error',
         err instanceof Error
           ? err.message
-          : 'Gagal memuat daftar email petugas dari Firebase.'
+          : 'Gagal memuat daftar akun petugas dari Firebase.'
       );
     } finally {
       setLoading(false);
@@ -71,78 +70,75 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
     void loadStaff();
   }, [loadStaff]);
 
-  const handleAddStaff = async (e: React.FormEvent) => {
+  const handleCreateStaff = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const saved = await addOrUpdateAuthorizedStaff(currentUser.uid, {
-        email,
+      const created = await createStaffUserAccount(currentUser.uid, {
+        username,
+        password,
         fullName,
         role,
         defaultShift,
       });
       setStaffList((prev) => [
-        saved,
-        ...prev.filter((item) => item.email !== saved.email),
+        created,
+        ...prev.filter((item) => item.uid !== created.uid),
       ]);
-      setEmail('');
+      setUsername('');
+      setPassword('');
       setFullName('');
       onNotify(
         'success',
-        `Akses Google untuk "${saved.email}" berhasil diaktifkan.`
+        `Akun petugas "@${created.username}" berhasil dibuat dan diaktifkan.`
       );
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Gagal menambahkan akses petugas.'
+        err instanceof Error ? err.message : 'Gagal membuat akun petugas.'
       );
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleToggle = async (target: AuthorizedStaffEntry) => {
-    setBusyEmail(target.email);
+  const handleToggle = async (target: StaffUserAccount) => {
+    setBusyUid(target.uid);
     try {
-      const updated = await toggleAuthorizedStaffStatus(
-        currentUser.uid,
-        target
-      );
+      const updated = await toggleStaffUserStatus(currentUser.uid, target);
       setStaffList((prev) =>
-        prev.map((item) => (item.email === updated.email ? updated : item))
+        prev.map((item) => (item.uid === updated.uid ? updated : item))
       );
       onNotify(
         'info',
         updated.isActive
-          ? `Akses ${updated.email} diaktifkan.`
-          : `Akses ${updated.email} dinonaktifkan.`
+          ? `Akun @${updated.username} diaktifkan kembali.`
+          : `Akun @${updated.username} dinonaktifkan.`
       );
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Gagal mengubah status akses.'
+        err instanceof Error ? err.message : 'Gagal mengubah status akun.'
       );
     } finally {
-      setBusyEmail(null);
+      setBusyUid(null);
     }
   };
 
-  const handleDelete = async (targetEmail: string) => {
-    setBusyEmail(targetEmail);
+  const handleDelete = async (targetUid: string, targetUsername: string) => {
+    setBusyUid(targetUid);
     try {
-      await removeAuthorizedStaff(targetEmail);
-      setStaffList((prev) =>
-        prev.filter((item) => item.email !== targetEmail)
-      );
-      setConfirmDeleteEmail(null);
-      onNotify('info', `Akses untuk ${targetEmail} dihapus.`);
+      await removeStaffUser(targetUid);
+      setStaffList((prev) => prev.filter((item) => item.uid !== targetUid));
+      setConfirmDeleteUid(null);
+      onNotify('info', `Akses petugas @${targetUsername} telah dicabut.`);
     } catch (err) {
       onNotify(
         'error',
-        err instanceof Error ? err.message : 'Gagal menghapus akses.'
+        err instanceof Error ? err.message : 'Gagal menghapus akses petugas.'
       );
     } finally {
-      setBusyEmail(null);
+      setBusyUid(null);
     }
   };
 
@@ -154,12 +150,12 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
             Panel Kendali Super Admin
           </p>
           <h1 className="text-xl font-bold text-slate-900 mt-0.5">
-            Kelola Akses Akun Google Petugas IGD
+            Kelola Akun Username & Password Petugas IGD
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Super Admin ({SUPER_ADMIN_EMAIL}) selalu memiliki akses penuh.
-            Tambahkan email Google rekan dokter, perawat, atau bidan di sini
-            bila diperlukan akses multi-perangkat dengan akun terpisah.
+            Super Admin ({SUPER_ADMIN_EMAIL}) masuk via Google. Petugas penginput
+            lainnya cukup masuk menggunakan username dan password yang Anda
+            buat dan aktifkan di sini.
           </p>
         </div>
         <div className="text-xs font-mono tabular-nums text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 self-start sm:self-auto">
@@ -172,22 +168,51 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
           <div className="flex items-center gap-2 border-b border-slate-100 pb-3">
             <UserPlus className="w-4 h-4 text-teal-700" />
             <h2 className="text-sm font-semibold text-slate-900">
-              Izinkan Email Google Petugas
+              Buat Akun Username & Password Petugas
             </h2>
           </div>
 
-          <form onSubmit={handleAddStaff} className="space-y-3.5">
+          <form onSubmit={handleCreateStaff} className="space-y-3.5">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                Alamat Email Google Petugas
+                Username Login
               </label>
               <input
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="Contoh: dokter.igd@gmail.com"
-                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                type="text"
+                maxLength={32}
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="Contoh: perawat.igd1 (huruf kecil/angka/titik)"
+                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Password Petugas (Minimal 6 Karakter)
+              </label>
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  maxLength={128}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Buat password login petugas"
+                  className="w-full pl-3 pr-10 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                  aria-label="Tampilkan password"
+                >
+                  {showPassword ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
+                </button>
+              </div>
             </div>
 
             <div>
@@ -199,7 +224,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                 maxLength={120}
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
-                placeholder="Contoh: dr. Budi Santoso"
+                placeholder="Contoh: Ns. Ani Lestari, S.Kep"
                 className="w-full px-3 py-2 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
               />
             </div>
@@ -232,7 +257,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                   className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
                 >
                   <option value="Pagi">Pagi</option>
-                  <option value="Siang">Siang</option>
+                  <option value="Siang / Sore">Siang / Sore</option>
                   <option value="Malam">Malam</option>
                 </select>
               </div>
@@ -243,18 +268,27 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
               disabled={submitting}
               className="w-full py-2.5 px-4 text-xs font-semibold text-white bg-teal-700 rounded-lg hover:bg-teal-800 disabled:opacity-60 transition-colors"
             >
-              {submitting ? 'Menyimpan...' : 'Berikan Akses Google Petugas'}
+              {submitting ? 'Membuat Akun...' : 'Buat & Aktifkan Akun Petugas'}
             </button>
           </form>
+
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-[11px] text-slate-600 leading-relaxed flex items-start gap-2">
+            <KeyRound className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />
+            <span>
+              Pastikan metode masuk <strong>Email/Password</strong> sudah aktif
+              di Firebase Console proyek Anda agar petugas dapat langsung login
+              dengan username dan password tanpa akun Google.
+            </span>
+          </div>
         </section>
 
         <section className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
             <h2 className="text-sm font-semibold text-slate-900">
-              Daftar Akun Google Diizinkan
+              Daftar Petugas Penginput IGD
             </h2>
             <span className="text-xs text-slate-500">
-              Divertifikasi di aturan Firebase Firestore
+              Akses diverifikasi oleh aturan server Firebase
             </span>
           </div>
 
@@ -266,7 +300,7 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                   {currentUser.fullName}
                 </span>
                 <span className="px-2 py-0.5 text-[11px] font-medium bg-teal-800 text-white rounded">
-                  Super Admin
+                  Super Admin (Google)
                 </span>
               </div>
               <p className="text-xs font-mono text-slate-600 mt-0.5 truncate">
@@ -287,15 +321,16 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
             </div>
           ) : staffList.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500">
-              Belum ada email petugas tambahan yang didaftarkan. Saat ini akses
-              hanya menggunakan akun Google Super Admin.
+              Belum ada akun username petugas yang dibuat. Buat akun di panel
+              kiri agar dokter/perawat lain dapat masuk cukup dengan username
+              dan password.
             </div>
           ) : (
             <div className="divide-y divide-slate-200">
               {staffList.map((staff) => {
-                const isDeleting = confirmDeleteEmail === staff.email;
+                const isDeleting = confirmDeleteUid === staff.uid;
                 return (
-                  <div key={staff.email} className="p-4 space-y-3">
+                  <div key={staff.uid} className="p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -312,14 +347,14 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                           )}
                         </div>
                         <p className="text-xs font-mono text-slate-500 mt-0.5 truncate">
-                          {staff.email} · Shift {staff.defaultShift}
+                          @{staff.username} · Shift {staff.defaultShift}
                         </p>
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          disabled={busyEmail === staff.email}
+                          disabled={busyUid === staff.uid}
                           onClick={() => handleToggle(staff)}
                           className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border rounded-lg ${
                             staff.isActive
@@ -342,14 +377,12 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
 
                         <button
                           type="button"
-                          disabled={busyEmail === staff.email}
+                          disabled={busyUid === staff.uid}
                           onClick={() =>
-                            setConfirmDeleteEmail(
-                              isDeleting ? null : staff.email
-                            )
+                            setConfirmDeleteUid(isDeleting ? null : staff.uid)
                           }
                           className="p-1.5 text-red-700 bg-white border border-slate-200 rounded-lg hover:bg-red-50"
-                          aria-label="Hapus akses petugas"
+                          aria-label="Hapus akun petugas"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -359,24 +392,26 @@ export const SuperAdminUsersView: React.FC<SuperAdminUsersViewProps> = ({
                     {isDeleting && (
                       <div className="flex flex-wrap items-center justify-between gap-2 bg-red-50 border border-red-200 rounded-lg p-3 text-xs">
                         <span className="font-medium text-red-900">
-                          Cabut akses Google {staff.email}? Rekam pasien di
-                          Firestore tetap aman tersimpan.
+                          Cabut akses petugas @{staff.username}? Rekam medis
+                          pasien yang sudah dibuat tetap aman di Firebase.
                         </span>
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteEmail(null)}
+                            onClick={() => setConfirmDeleteUid(null)}
                             className="px-2.5 py-1 bg-white border border-slate-300 rounded"
                           >
                             Batal
                           </button>
                           <button
                             type="button"
-                            disabled={busyEmail === staff.email}
-                            onClick={() => handleDelete(staff.email)}
+                            disabled={busyUid === staff.uid}
+                            onClick={() =>
+                              handleDelete(staff.uid, staff.username)
+                            }
                             className="px-2.5 py-1 text-white bg-red-600 rounded hover:bg-red-700"
                           >
-                            Ya, Hapus Akses
+                            Ya, Cabut Akses
                           </button>
                         </div>
                       </div>

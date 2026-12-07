@@ -87,7 +87,8 @@ export const TriageHistorySidebar: React.FC<TriageHistorySidebarProps> = ({
                 {user.fullName}
               </p>
               <p className="text-[11px] font-mono text-slate-500 truncate">
-                {user.email} · {user.role === 'super_admin' ? 'Super Admin' : user.role}
+                {user.username ? `@${user.username}` : user.email} ·{' '}
+                {user.role === 'super_admin' ? 'Super Admin' : user.role}
               </p>
             </div>
             <button

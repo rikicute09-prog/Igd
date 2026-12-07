@@ -1,5 +1,11 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import {
+  Auth,
+  getAuth,
+  GoogleAuthProvider,
+  inMemoryPersistence,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -9,6 +15,23 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+let cachedSecondaryAuth: Auth | null = null;
+
+/**
+ * Isolated secondary Auth instance using in-memory persistence so Super Admin
+ * can provision staff username/password accounts without signing out of Google.
+ */
+export async function getSecondaryProvisioningAuth(): Promise<Auth> {
+  if (!cachedSecondaryAuth) {
+    const existingApp = getApps().find((a) => a.name === 'staff-provisioning');
+    const secondaryApp =
+      existingApp || initializeApp(firebaseConfig, 'staff-provisioning');
+    cachedSecondaryAuth = getAuth(secondaryApp);
+    await setPersistence(cachedSecondaryAuth, inMemoryPersistence);
+  }
+  return cachedSecondaryAuth;
+}
 
 export enum OperationType {
   CREATE = 'create',

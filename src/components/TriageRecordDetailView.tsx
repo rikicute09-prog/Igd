@@ -6,6 +6,7 @@ import {
   Lock,
   MessageCircle,
   Pencil,
+  Printer,
   Trash2,
 } from 'lucide-react';
 import {
@@ -23,6 +24,7 @@ import {
   VitalStatus,
 } from '../data/triageConfig';
 import { SavedTriageRecord, TriageFormData } from '../types/triage';
+import { LETTERHEAD_IMAGE_PATH } from '../utils/exportAndShare';
 
 interface TriageRecordDetailViewProps {
   record: SavedTriageRecord;
@@ -274,7 +276,7 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
     <div className="space-y-5">
       {/* Top Action & Priority Summary Banner */}
       <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
+        <div className="no-print px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3 bg-slate-50/70">
           <button
             type="button"
             onClick={onBack}
@@ -312,6 +314,15 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Unduh PDF / Doc</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-100 transition-colors"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Cetak</span>
               </button>
 
               <button
@@ -385,6 +396,15 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
             </div>
           </div>
         )}
+
+        {/* Official Hospital Letterhead Banner */}
+        <div className="px-5 py-3 bg-white border-b-2 border-teal-700">
+          <img
+            src={LETTERHEAD_IMAGE_PATH}
+            alt="Kop Resmi Kemenkes RSP Goenawan Partowidigdo Cisarua Bogor"
+            className="w-full max-w-3xl h-auto mx-auto object-contain"
+          />
+        </div>
 
         <div className="p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div className="space-y-1.5">

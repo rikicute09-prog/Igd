@@ -159,12 +159,26 @@ export type UserRole =
 
 export interface AppUser {
   uid: string;
+  username?: string;
   email: string;
   fullName: string;
   role: UserRole;
   facilityName: string;
   defaultShift: string;
   isActive: boolean;
+}
+
+export interface StaffUserAccount {
+  uid: string;
+  username: string;
+  email: string;
+  fullName: string;
+  role: Exclude<UserRole, 'super_admin'>;
+  defaultShift: string;
+  isActive: boolean;
+  addedByUid: string;
+  createdAtMs: number;
+  updatedAtMs: number;
 }
 
 export interface AuthorizedStaffEntry {

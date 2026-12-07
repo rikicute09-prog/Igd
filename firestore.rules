@@ -9,10 +9,15 @@ service cloud.firestore {
     }
 
     // --- Primitive Helpers ---
-    function isSignedIn() {
+    function isSignedInAny() {
       return request.auth != null
-        && request.auth.token.email_verified == true
         && request.auth.token.email is string;
+    }
+
+    function isGoogleVerified() {
+      return isSignedInAny()
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
     }
 
     function isValidId(id) {
@@ -20,6 +25,13 @@ service cloud.firestore {
         && id.size() >= 1
         && id.size() <= 128
         && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(username) {
+      return username is string
+        && username.size() >= 3
+        && username.size() <= 32
+        && username.matches('^[a-z0-9_.-]+$');
     }
 
     function isValidEmailKey(emailKey) {
@@ -42,18 +54,24 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn()
+      return isGoogleVerified()
         && request.auth.token.email.lower() == 'rikicute09@gmail.com';
     }
 
+    function isActiveStaffUser() {
+      return isSignedInAny()
+        && exists(/databases/$(database)/documents/staffUsers/$(request.auth.uid))
+        && get(/databases/$(database)/documents/staffUsers/$(request.auth.uid)).data.isActive == true;
+    }
+
     function isActiveAllowlistedStaff() {
-      return isSignedIn()
+      return isGoogleVerified()
         && exists(/databases/$(database)/documents/authorizedStaff/$(request.auth.token.email.lower()))
         && get(/databases/$(database)/documents/authorizedStaff/$(request.auth.token.email.lower())).data.isActive == true;
     }
 
     function isAuthorizedIGDUser() {
-      return isSuperAdmin() || isActiveAllowlistedStaff();
+      return isSuperAdmin() || isActiveStaffUser() || isActiveAllowlistedStaff();
     }
 
     function facilityExists(facilityId) {
@@ -140,6 +158,29 @@ service cloud.firestore {
       && data.updatedAt is timestamp;
     }
 
+    function isValidStaffUser(data, staffUid) {
+      return data.keys().hasAll([
+        'uid', 'username', 'email', 'fullName', 'role',
+        'defaultShift', 'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'username', 'email', 'fullName', 'role',
+        'defaultShift', 'isActive', 'addedByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.uid == staffUid
+      && isValidId(data.uid)
+      && isValidUsername(data.username)
+      && isValidEmailKey(data.email)
+      && isBoundedString(data.fullName, 1, 120)
+      && data.role in ['dokter', 'perawat', 'bidan', 'kepala_igd']
+      && isBoundedString(data.defaultShift, 1, 40)
+      && data.isActive is bool
+      && isValidId(data.addedByUid)
+      && data.addedByUid == request.auth.uid
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidEncryptedTriageRecord(data, facilityId, recordId) {
       return data.keys().hasAll([
         'id', 'facilityId', 'ownerId', 'lastEditedByUid',
@@ -193,7 +234,7 @@ service cloud.firestore {
 
     // --- Collection: users (Private Clinician Profile) ---
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow get: if isSignedInAny() && isValidId(userId) && request.auth.uid == userId;
       allow list: if false;
       allow create: if isAuthorizedIGDUser()
         && isValidId(userId)
@@ -214,10 +255,35 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // --- Collection: authorizedStaff (Super Admin RBAC Registry) ---
+    // --- Collection: staffUsers (Username + Password Staff Managed by Super Admin) ---
+    match /staffUsers/{staffUid} {
+      allow get: if isValidId(staffUid)
+        && (isSuperAdmin() || (isSignedInAny() && request.auth.uid == staffUid));
+      allow list: if isSuperAdmin()
+        && existing().role in ['dokter', 'perawat', 'bidan', 'kepala_igd'];
+      allow create: if isSuperAdmin()
+        && isValidId(staffUid)
+        && isValidStaffUser(incoming(), staffUid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSuperAdmin()
+        && isValidId(staffUid)
+        && isValidStaffUser(incoming(), staffUid)
+        && incoming().uid == existing().uid
+        && incoming().username == existing().username
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'role', 'defaultShift', 'isActive', 'addedByUid', 'updatedAt'
+        ]);
+      allow delete: if isSuperAdmin() && isValidId(staffUid);
+    }
+
+    // --- Collection: authorizedStaff (Legacy/Optional Google Email Allowlist) ---
     match /authorizedStaff/{staffEmail} {
       allow get: if isValidEmailKey(staffEmail)
-        && (isSuperAdmin() || (isSignedIn() && request.auth.token.email.lower() == staffEmail));
+        && (isSuperAdmin() || (isGoogleVerified() && request.auth.token.email.lower() == staffEmail));
       allow list: if isSuperAdmin()
         && existing().role in ['dokter', 'perawat', 'bidan', 'kepala_igd'];
       allow create: if isSuperAdmin()

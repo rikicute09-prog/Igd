@@ -1,5 +1,7 @@
 import {
+  createUserWithEmailAndPassword,
   onAuthStateChanged,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   User,
@@ -21,6 +23,7 @@ import {
 import {
   auth,
   db,
+  getSecondaryProvisioningAuth,
   googleProvider,
   handleFirestoreError,
   OperationType,
@@ -30,6 +33,7 @@ import {
   AuthSession,
   AuthorizedStaffEntry,
   FIELD_LIMITS,
+  StaffUserAccount,
   UserRole,
 } from '../types/triage';
 import {
@@ -40,6 +44,8 @@ import {
 export const SUPER_ADMIN_EMAIL = 'rikicute09@gmail.com';
 export const FACILITY_ID = 'igd_main';
 export const VAULT_DOC_ID = 'main';
+export const STAFF_EMAIL_DOMAIN = 'staff.triasemed.local';
+export const USERNAME_RE = /^[a-z0-9_.-]{3,32}$/;
 
 function clampStr(val: string | undefined | null, maxLen: number): string {
   if (!val) return '';
@@ -48,6 +54,14 @@ function clampStr(val: string | undefined | null, maxLen: number): string {
 
 function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
+}
+
+export function normalizeStaffUsername(raw: string): string {
+  return raw.trim().toLowerCase();
+}
+
+export function staffUsernameToEmail(username: string): string {
+  return `${normalizeStaffUsername(username)}@${STAFF_EMAIL_DOMAIN}`;
 }
 
 function timestampToMs(val: unknown): number {
@@ -68,6 +82,52 @@ export async function signInWithGoogleAccount(): Promise<User> {
   return result.user;
 }
 
+export async function signInStaffWithUsernamePassword(
+  rawUsername: string,
+  password: string
+): Promise<User> {
+  const username = normalizeStaffUsername(rawUsername);
+  if (!USERNAME_RE.test(username)) {
+    throw new Error(
+      'Username harus 3–32 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+    );
+  }
+  if (!password || password.length < 6) {
+    throw new Error('Password petugas minimal 6 karakter.');
+  }
+
+  const internalEmail = staffUsernameToEmail(username);
+  try {
+    const cred = await signInWithEmailAndPassword(auth, internalEmail, password);
+    return cred.user;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Login Username & Password belum diaktifkan oleh Super Admin pada Firebase Console (Authentication -> Sign-in method -> Email/Password).'
+      );
+    }
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error('Username atau password petugas tidak sesuai.');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error(
+        'Terlalu banyak percobaan gagal. Tunggu beberapa saat lalu coba lagi.'
+      );
+    }
+    throw new Error(
+      err instanceof Error ? err.message : 'Gagal masuk dengan akun petugas.'
+    );
+  }
+}
+
 export async function signOutFromFirebase(): Promise<void> {
   await signOut(auth);
 }
@@ -79,26 +139,35 @@ export function subscribeFirebaseAuthState(
 }
 
 /**
- * Resolves a verified Firebase Google user into an active IGD AuthSession:
- * - Super Admin (rikicute09@gmail.com) auto-initializes /facilities/igd_main and its AES-256-GCM key.
- * - Authorized staff emails in /authorizedStaff/{email} with isActive == true share access to the facility key.
- * - Unregistered or deactivated Google accounts are denied and signed out cleanly.
+ * Resolves either:
+ * 1) Verified Google Super Admin (rikicute09@gmail.com)
+ * 2) Super-Admin-managed Staff account (username + password in /staffUsers/{uid})
+ * 3) Optional Google email allowlist (/authorizedStaff/{email})
  */
 export async function resolveAuthenticatedSession(
   fbUser: User
 ): Promise<AuthSession> {
-  if (!fbUser.email || !fbUser.emailVerified) {
+  if (!fbUser.email) {
     await signOut(auth);
-    throw new Error('Akun Google harus memiliki email yang terverifikasi.');
+    throw new Error('Identitas akun tidak lengkap.');
   }
 
   const email = normalizeEmail(fbUser.email);
-  const isSuperAdmin = email === SUPER_ADMIN_EMAIL;
+  const isGoogleProvider = fbUser.providerData.some(
+    (p) => p.providerId === 'google.com'
+  );
+  const isSuperAdmin =
+    isGoogleProvider &&
+    fbUser.emailVerified &&
+    email === SUPER_ADMIN_EMAIL;
+  const isStaffMappedAccount = email.endsWith(`@${STAFF_EMAIL_DOMAIN}`);
+
   const facilityRef = doc(db, 'facilities', FACILITY_ID);
   const vaultRef = doc(db, 'facilities', FACILITY_ID, 'vault', VAULT_DOC_ID);
   const userRef = doc(db, 'users', fbUser.uid);
 
   let role: UserRole = 'perawat';
+  let staffUsername: string | undefined;
   let staffFullName = fbUser.displayName || 'Petugas IGD';
   let staffDefaultShift = 'Pagi';
 
@@ -131,12 +200,32 @@ export async function resolveAuthenticatedSession(
         );
       }
     }
-  } else {
-    const staffPath = `authorizedStaff/${email}`;
-    const staffRef = doc(db, 'authorizedStaff', email);
+  } else if (isStaffMappedAccount) {
+    const staffPath = `staffUsers/${fbUser.uid}`;
     let staffSnap;
     try {
-      staffSnap = await getDoc(staffRef);
+      staffSnap = await getDoc(doc(db, 'staffUsers', fbUser.uid));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, staffPath);
+    }
+
+    if (!staffSnap.exists() || staffSnap.data().isActive !== true) {
+      await signOut(auth);
+      throw new Error(
+        'Akun petugas ini belum diizinkan atau sedang dinonaktifkan oleh Super Admin.'
+      );
+    }
+
+    const staffData = staffSnap.data();
+    staffUsername = String(staffData.username || email.split('@')[0]);
+    role = (staffData.role as UserRole) || 'perawat';
+    staffFullName = String(staffData.fullName || 'Petugas IGD');
+    staffDefaultShift = String(staffData.defaultShift || 'Pagi');
+  } else if (isGoogleProvider && fbUser.emailVerified) {
+    const staffPath = `authorizedStaff/${email}`;
+    let staffSnap;
+    try {
+      staffSnap = await getDoc(doc(db, 'authorizedStaff', email));
     } catch (err) {
       handleFirestoreError(err, OperationType.GET, staffPath);
     }
@@ -153,6 +242,9 @@ export async function resolveAuthenticatedSession(
     staffFullName =
       (staffData.fullName as string) || fbUser.displayName || 'Petugas IGD';
     staffDefaultShift = (staffData.defaultShift as string) || 'Pagi';
+  } else {
+    await signOut(auth);
+    throw new Error('Metode masuk tidak diizinkan oleh sistem IGD.');
   }
 
   // Ensure / Load immutable Facility AES-256-GCM key
@@ -189,7 +281,6 @@ export async function resolveAuthenticatedSession(
 
   const vaultKey = await importFacilityKeyFromBase64(keyB64);
 
-  // Load facility display name
   let facilityDisplayName = '';
   try {
     const facSnap2 = await getDoc(facilityRef);
@@ -200,7 +291,6 @@ export async function resolveAuthenticatedSession(
     handleFirestoreError(err, OperationType.GET, `facilities/${FACILITY_ID}`);
   }
 
-  // Load or initialize /users/{uid}
   const userPath = `users/${fbUser.uid}`;
   let userSnap;
   try {
@@ -248,6 +338,7 @@ export async function resolveAuthenticatedSession(
 
   const appUser: AppUser = {
     uid: fbUser.uid,
+    username: staffUsername,
     email,
     fullName: profileName,
     role,
@@ -295,7 +386,187 @@ export async function updateOwnClinicianProfile(
   }
 }
 
-// --- Super Admin Staff Allowlist Management ---
+// --- Super Admin Username+Password Staff Management (/staffUsers) ---
+export async function listStaffUsers(): Promise<StaffUserAccount[]> {
+  const path = 'staffUsers';
+  try {
+    const q = query(
+      collection(db, path),
+      where('role', 'in', ['dokter', 'perawat', 'bidan', 'kepala_igd']),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const data = d.data();
+        return {
+          uid: String(data.uid || d.id),
+          username: String(data.username || ''),
+          email: String(data.email || ''),
+          fullName: String(data.fullName || ''),
+          role: (data.role as StaffUserAccount['role']) || 'perawat',
+          defaultShift: String(data.defaultShift || 'Pagi'),
+          isActive: data.isActive === true,
+          addedByUid: String(data.addedByUid || ''),
+          createdAtMs: timestampToMs(data.createdAt),
+          updatedAtMs: timestampToMs(data.updatedAt),
+        };
+      })
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createStaffUserAccount(
+  adminUid: string,
+  input: {
+    username: string;
+    password: string;
+    fullName: string;
+    role: Exclude<UserRole, 'super_admin'>;
+    defaultShift: string;
+  }
+): Promise<StaffUserAccount> {
+  const username = normalizeStaffUsername(input.username);
+  if (!USERNAME_RE.test(username)) {
+    throw new Error(
+      'Username harus 3–32 karakter (huruf kecil, angka, titik, garis bawah, atau tanda hubung).'
+    );
+  }
+  if (!input.password || input.password.length < 6 || input.password.length > 128) {
+    throw new Error('Password petugas harus 6–128 karakter.');
+  }
+  const fullName = clampStr(input.fullName, FIELD_LIMITS.clinicianName);
+  if (!fullName) {
+    throw new Error('Nama lengkap petugas wajib diisi.');
+  }
+
+  const internalEmail = staffUsernameToEmail(username);
+  const secondaryAuth = await getSecondaryProvisioningAuth();
+  let staffUid = '';
+
+  try {
+    const cred = await createUserWithEmailAndPassword(
+      secondaryAuth,
+      internalEmail,
+      input.password
+    );
+    staffUid = cred.user.uid;
+  } catch (err) {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'Aktifkan penyedia Email/Password di Firebase Console (Authentication -> Sign-in method -> Email/Password) agar Super Admin dapat membuat akun username & password petugas.'
+      );
+    }
+    if (code === 'auth/email-already-in-use') {
+      try {
+        const recovered = await signInWithEmailAndPassword(
+          secondaryAuth,
+          internalEmail,
+          input.password
+        );
+        staffUid = recovered.user.uid;
+      } catch {
+        throw new Error(
+          `Username "${username}" sudah pernah digunakan sebelumnya. Gunakan username lain (mis. ${username}2) atau masukkan password lamanya untuk mengaktifkan ulang.`
+        );
+      }
+    } else {
+      throw new Error(
+        err instanceof Error ? err.message : 'Gagal membuat akun petugas.'
+      );
+    }
+  } finally {
+    await signOut(secondaryAuth).catch(() => {});
+  }
+
+  const staffPath = `staffUsers/${staffUid}`;
+  const shiftClean = clampStr(input.defaultShift, FIELD_LIMITS.shift) || 'Pagi';
+
+  try {
+    const existing = await getDoc(doc(db, 'staffUsers', staffUid));
+    if (existing.exists()) {
+      await updateDoc(doc(db, 'staffUsers', staffUid), {
+        fullName,
+        role: input.role,
+        defaultShift: shiftClean,
+        isActive: true,
+        addedByUid: adminUid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'staffUsers', staffUid), {
+        uid: staffUid,
+        username,
+        email: internalEmail,
+        fullName,
+        role: input.role,
+        defaultShift: shiftClean,
+        isActive: true,
+        addedByUid: adminUid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, staffPath);
+  }
+
+  const now = Date.now();
+  return {
+    uid: staffUid,
+    username,
+    email: internalEmail,
+    fullName,
+    role: input.role,
+    defaultShift: shiftClean,
+    isActive: true,
+    addedByUid: adminUid,
+    createdAtMs: now,
+    updatedAtMs: now,
+  };
+}
+
+export async function toggleStaffUserStatus(
+  adminUid: string,
+  staff: StaffUserAccount
+): Promise<StaffUserAccount> {
+  const path = `staffUsers/${staff.uid}`;
+  const nextActive = !staff.isActive;
+  try {
+    await updateDoc(doc(db, 'staffUsers', staff.uid), {
+      fullName: clampStr(staff.fullName, FIELD_LIMITS.clinicianName),
+      role: staff.role,
+      defaultShift: clampStr(staff.defaultShift, FIELD_LIMITS.shift) || 'Pagi',
+      isActive: nextActive,
+      addedByUid: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+  return {
+    ...staff,
+    isActive: nextActive,
+    updatedAtMs: Date.now(),
+  };
+}
+
+export async function removeStaffUser(staffUid: string): Promise<void> {
+  const path = `staffUsers/${staffUid}`;
+  try {
+    await deleteDoc(doc(db, 'staffUsers', staffUid));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+// --- Legacy/Optional Google Staff Allowlist (/authorizedStaff) ---
 export async function listAuthorizedStaff(): Promise<AuthorizedStaffEntry[]> {
   const path = 'authorizedStaff';
   try {

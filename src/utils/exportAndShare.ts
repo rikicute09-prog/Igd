@@ -8,6 +8,64 @@ import {
 } from '../data/triageConfig';
 import { TriageFormData } from '../types/triage';
 
+export const LETTERHEAD_IMAGE_PATH =
+  '/assets/aistudio/IMG_20261207_142341_dd180415.jpg';
+
+interface LoadedLetterhead {
+  dataUrl: string;
+  width: number;
+  height: number;
+}
+
+async function loadLetterheadDataUrl(): Promise<LoadedLetterhead | null> {
+  if (typeof window === 'undefined' || typeof Image === 'undefined') {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(null);
+          return;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve({
+          dataUrl: canvas.toDataURL('image/jpeg', 0.95),
+          width: w,
+          height: h,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = LETTERHEAD_IMAGE_PATH;
+  });
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
 export function formatArrivalTime(raw: string): string {
   if (!raw) return '-';
   const dt = new Date(raw);
@@ -280,45 +338,75 @@ function getLastAutoTableY(doc: jsPDF, fallback: number): number {
   return internal.lastAutoTable?.finalY ?? fallback;
 }
 
-export function exportTriagePdf(
+export async function exportTriagePdf(
   record: TriageFormData,
   customAddendum?: string
-): void {
+): Promise<void> {
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const triageSpec = getTriageSpec(record.triageLevel);
   const ageSpec = getAgeSpec(record.ageGroup);
   const caseSpec = getCaseSpec(record.caseCategory);
   const gcsTotal = record.gcsE + record.gcsV + record.gcsM;
   const pageWidth = doc.internal.pageSize.getWidth();
+  const kop = await loadLetterheadDataUrl();
 
-  // Header bar
-  doc.setFillColor(15, 23, 42);
-  doc.rect(0, 0, pageWidth, 23, 'F');
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(13);
-  doc.text('LEMBAR PENGKAJIAN TRIASE IGD', 14, 10);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(
-    `${record.facilityName || 'Instalasi Gawat Darurat'} · Dokumentasi Medis Terstruktur`,
-    14,
-    16
-  );
-  doc.text(`No. RM: ${record.mrn || '-'}`, pageWidth - 14, 10, {
-    align: 'right',
-  });
-  doc.text(
-    `Datang: ${formatArrivalTime(record.arrivalTime)}`,
-    pageWidth - 14,
-    16,
-    { align: 'right' }
-  );
+  let bannerY = 27;
+
+  if (kop) {
+    const imgW = pageWidth - 24;
+    const imgH = Math.min(34, (kop.height / kop.width) * imgW);
+    doc.addImage(kop.dataUrl, 'JPEG', 12, 6, imgW, imgH);
+    const lineY = 6 + imgH + 2;
+    doc.setDrawColor(15, 118, 110);
+    doc.setLineWidth(0.6);
+    doc.line(12, lineY, pageWidth - 12, lineY);
+
+    const titleY = lineY + 6;
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.text('LEMBAR PENGKAJIAN TRIASE IGD', 14, titleY);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `No. RM: ${record.mrn || '-'}  |  Datang: ${formatArrivalTime(record.arrivalTime)}`,
+      pageWidth - 14,
+      titleY,
+      { align: 'right' }
+    );
+    bannerY = titleY + 4;
+  } else {
+    // Fallback Header bar when letterhead fails to load
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, pageWidth, 23, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(13);
+    doc.text('LEMBAR PENGKAJIAN TRIASE IGD', 14, 10);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.text(
+      `${record.facilityName || 'Instalasi Gawat Darurat'} · Dokumentasi Medis Terstruktur`,
+      14,
+      16
+    );
+    doc.text(`No. RM: ${record.mrn || '-'}`, pageWidth - 14, 10, {
+      align: 'right',
+    });
+    doc.text(
+      `Datang: ${formatArrivalTime(record.arrivalTime)}`,
+      pageWidth - 14,
+      16,
+      { align: 'right' }
+    );
+  }
 
   // Triage priority banner
   const [r, g, b] = triageSpec.pdfRgb;
   doc.setFillColor(r, g, b);
-  doc.roundedRect(14, 27, pageWidth - 28, 11, 1.5, 1.5, 'F');
+  doc.roundedRect(14, bannerY, pageWidth - 28, 11, 1.5, 1.5, 'F');
   doc.setTextColor(
     record.triageLevel === 'kuning' ? 15 : 255,
     record.triageLevel === 'kuning' ? 23 : 255,
@@ -326,19 +414,19 @@ export function exportTriagePdf(
   );
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
-  doc.text(triageSpec.label, 18, 34);
+  doc.text(triageSpec.label, 18, bannerY + 7);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.text(
     `Respon: ${triageSpec.responseTarget}  |  Zona: ${record.placementZone || '-'}`,
     pageWidth - 18,
-    34,
+    bannerY + 7,
     { align: 'right' }
   );
 
   // Table 1: Identitas & Kasus
   autoTable(doc, {
-    startY: 42,
+    startY: bannerY + 15,
     theme: 'grid',
     headStyles: {
       fillColor: [241, 245, 249],
@@ -611,22 +699,25 @@ export function exportTriagePdf(
   doc.save(`Triase_IGD_${safeName}_${dateStamp}.pdf`);
 }
 
-export function exportEditableWordDoc(
+export async function exportEditableWordDoc(
   record: TriageFormData,
   editedText: string
-): void {
-  const escaped = editedText
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/\n/g, '<br/>');
+): Promise<void> {
+  const kop = await loadLetterheadDataUrl();
+  const escaped = escapeHtml(editedText).replace(/\n/g, '<br/>');
+  const safeTitleName = escapeHtml(record.patientName || 'Pasien');
+
+  const kopBlock = kop
+    ? `<div style="margin-bottom:12px;border-bottom:2px solid #0f766e;padding-bottom:8px;"><img src="${kop.dataUrl}" alt="Kop Resmi Rumah Sakit" style="width:100%;max-width:720px;height:auto;display:block;" /></div>`
+    : '';
 
   const html = `<!DOCTYPE html>
 <html lang="id">
-<head><meta charset="utf-8"><title>Dokumentasi Triase IGD - ${record.patientName || 'Pasien'}</title>
-<style>body{font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.5;color:#111;margin:24px;} h1{font-size:14pt;margin-bottom:8px;}</style>
+<head><meta charset="utf-8"><title>Dokumentasi Triase IGD - ${safeTitleName}</title>
+<style>body{font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.5;color:#111;margin:24px;} h1{font-size:14pt;margin:8px 0;}</style>
 </head>
 <body>
+${kopBlock}
 <h1>DOKUMENTASI MEDIS PENGKAJIAN TRIASE IGD</h1>
 <div>${escaped}</div>
 </body>
