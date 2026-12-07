@@ -137,6 +137,10 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
   const showPediatricModule = record.assessmentMode === 'pediatri_0_18';
   const showObstetricModule =
     record.assessmentMode === 'kebidanan' || record.caseCategory === 'obgyn';
+  const showRedObservationModule =
+    record.triageLevel === 'merah' ||
+    (record.redObservation?.entries?.length ?? 0) > 0;
+  const redObs = record.redObservation;
 
   const gcsTotal = record.gcsE + record.gcsV + record.gcsM;
 
@@ -1217,6 +1221,143 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
               </div>
             </div>
           </section>
+
+          {/* Conditional Red Triage Observation Sheet */}
+          {showRedObservationModule && redObs && (
+            <section className="bg-white border-2 border-red-200 rounded-xl overflow-hidden">
+              <div className="px-4 py-3 bg-red-50/70 border-b border-red-200 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-red-950">
+                  Lembar Observasi Triase Merah (Ruang Resusitasi & Pemantauan Serial)
+                </h2>
+                <span className="text-xs font-mono tabular-nums font-medium text-red-800">
+                  {redObs.entries.length} Catatan Observasi · {redObs.monitoringInterval}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 border-b border-slate-200">
+                <div className="divide-y divide-slate-100">
+                  <FieldRow
+                    label="Interval Pemantauan"
+                    value={displayText(redObs.monitoringInterval)}
+                  />
+                  <FieldRow
+                    label="Dukungan Jalan Napas & O2"
+                    value={displayText(redObs.airwaySupport)}
+                  />
+                  <FieldRow
+                    label="Akses Vaskular / Infus"
+                    value={displayText(redObs.ivAccess)}
+                  />
+                </div>
+                <div className="divide-y divide-slate-100">
+                  <FieldRow
+                    label="DPJP / Tim Resusitasi"
+                    value={displayText(redObs.resuscitationTeam)}
+                  />
+                  <FieldRow
+                    label="Rencana Disposisi"
+                    value={displayText(redObs.dispositionTarget)}
+                  />
+                </div>
+              </div>
+
+              {redObs.entries.length === 0 ? (
+                <div className="p-5 text-xs text-slate-500 text-center">
+                  Belum ada catatan observasi serial yang ditambahkan pada
+                  lembar Triase Merah ini.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Jam
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Kesadaran / GCS
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          TD (mmHg)
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Nadi
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          RR
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          SpO2
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Suhu
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold">
+                          Pupil & Perfusi
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Urine
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold">
+                          Terapi / Tindakan Resusitasi
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold">
+                          Respon / Catatan
+                        </th>
+                        <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                          Petugas
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-slate-800">
+                      {redObs.entries.map((entry) => (
+                        <tr key={entry.id} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-2 font-mono tabular-nums font-semibold text-red-800 whitespace-nowrap">
+                            {displayText(entry.observedAt)}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {displayText(entry.consciousnessGcs)}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {displayText(entry.bp)}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {entry.hr ? `${entry.hr} x/m` : '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {entry.rr ? `${entry.rr} x/m` : '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {entry.spo2 ? `${entry.spo2}%` : '-'}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {entry.temp ? `${entry.temp}°C` : '-'}
+                          </td>
+                          <td className="px-3 py-2 min-w-[140px]">
+                            {displayText(entry.pupilAndPerfusion)}
+                          </td>
+                          <td className="px-3 py-2 font-mono tabular-nums whitespace-nowrap">
+                            {entry.urineOutputMl
+                              ? `${entry.urineOutputMl} ml`
+                              : '-'}
+                          </td>
+                          <td className="px-3 py-2 min-w-[180px]">
+                            {displayText(entry.therapyGiven)}
+                          </td>
+                          <td className="px-3 py-2 min-w-[160px]">
+                            {displayText(entry.notes)}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {displayText(entry.evaluator)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
     </div>

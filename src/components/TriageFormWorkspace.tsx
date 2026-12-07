@@ -33,6 +33,7 @@ import {
 } from '../types/triage';
 import { ObstetricAssessmentPanel } from './ObstetricAssessmentPanel';
 import { PediatricIapWhoPanel } from './PediatricIapWhoPanel';
+import { RedTriageObservationPanel } from './RedTriageObservationPanel';
 
 interface TriageFormWorkspaceProps {
   form: TriageFormData;
@@ -104,6 +105,9 @@ export const TriageFormWorkspace: React.FC<TriageFormWorkspaceProps> = ({
   const showPediatricModule = form.assessmentMode === 'pediatri_0_18';
   const showObstetricModule =
     form.assessmentMode === 'kebidanan' || form.caseCategory === 'obgyn';
+  const showRedObservationModule =
+    form.triageLevel === 'merah' ||
+    (form.redObservation?.entries?.length ?? 0) > 0;
 
   const setField = <K extends keyof TriageFormData>(
     key: K,
@@ -1277,6 +1281,11 @@ export const TriageFormWorkspace: React.FC<TriageFormWorkspaceProps> = ({
           </button>
         </div>
       </section>
+
+      {/* Conditional Red Triage Resuscitation Observation Sheet */}
+      {showRedObservationModule && (
+        <RedTriageObservationPanel form={form} onChange={onChange} />
+      )}
 
       {/* Compact Reference Table */}
       <section

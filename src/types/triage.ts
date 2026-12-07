@@ -68,6 +68,31 @@ export interface ObstetricData {
   maternalNotes: string;
 }
 
+export interface RedObservationEntry {
+  id: string;
+  observedAt: string;
+  consciousnessGcs: string;
+  bp: string;
+  hr: string;
+  rr: string;
+  spo2: string;
+  temp: string;
+  pupilAndPerfusion: string;
+  urineOutputMl: string;
+  therapyGiven: string;
+  evaluator: string;
+  notes: string;
+}
+
+export interface RedTriageObservation {
+  monitoringInterval: string;
+  airwaySupport: string;
+  ivAccess: string;
+  resuscitationTeam: string;
+  dispositionTarget: string;
+  entries: RedObservationEntry[];
+}
+
 export interface TriageFormData {
   id: string;
   facilityName: string;
@@ -105,6 +130,7 @@ export interface TriageFormData {
   caseSpecific: CaseSpecificData;
   pediatricIap: PediatricIapData;
   obstetricData: ObstetricData;
+  redObservation: RedTriageObservation;
   triageLevel: TriageLevel;
   recommendedLevel: TriageLevel;
   overrideReason: string;
@@ -203,4 +229,8 @@ export const FIELD_LIMITS = {
   clinicianName: 120,
   clinicianRole: 80,
   shift: 40,
+  obsShort: 30,
+  obsMed: 100,
+  obsTherapy: 250,
+  obsNotes: 300,
 } as const;

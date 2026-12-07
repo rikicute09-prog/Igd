@@ -235,6 +235,46 @@ export function sanitizeSensitivePayload(form: TriageFormData): TriageFormData {
         FIELD_LIMITS.obNotes
       ),
     },
+    redObservation: {
+      monitoringInterval: clampStr(
+        form.redObservation?.monitoringInterval || 'Setiap 15 menit',
+        FIELD_LIMITS.obsMed
+      ),
+      airwaySupport: clampStr(
+        form.redObservation?.airwaySupport || '',
+        FIELD_LIMITS.obsMed
+      ),
+      ivAccess: clampStr(
+        form.redObservation?.ivAccess || '',
+        FIELD_LIMITS.obsMed
+      ),
+      resuscitationTeam: clampStr(
+        form.redObservation?.resuscitationTeam || '',
+        FIELD_LIMITS.clinicianName
+      ),
+      dispositionTarget: clampStr(
+        form.redObservation?.dispositionTarget || '',
+        FIELD_LIMITS.obsMed
+      ),
+      entries: (form.redObservation?.entries || []).slice(0, 30).map((entry) => ({
+        id: clampStr(entry.id || generateRecordId(), 64),
+        observedAt: clampStr(entry.observedAt, FIELD_LIMITS.obsShort),
+        consciousnessGcs: clampStr(entry.consciousnessGcs, FIELD_LIMITS.obsMed),
+        bp: clampStr(entry.bp, FIELD_LIMITS.obsShort),
+        hr: clampStr(entry.hr, FIELD_LIMITS.obsShort),
+        rr: clampStr(entry.rr, FIELD_LIMITS.obsShort),
+        spo2: clampStr(entry.spo2, FIELD_LIMITS.obsShort),
+        temp: clampStr(entry.temp, FIELD_LIMITS.obsShort),
+        pupilAndPerfusion: clampStr(
+          entry.pupilAndPerfusion,
+          FIELD_LIMITS.obsMed
+        ),
+        urineOutputMl: clampStr(entry.urineOutputMl, FIELD_LIMITS.obsShort),
+        therapyGiven: clampStr(entry.therapyGiven, FIELD_LIMITS.obsTherapy),
+        evaluator: clampStr(entry.evaluator, FIELD_LIMITS.clinicianName),
+        notes: clampStr(entry.notes, FIELD_LIMITS.obsNotes),
+      })),
+    },
     triageLevel: form.triageLevel,
     recommendedLevel: form.recommendedLevel,
     overrideReason: clampStr(form.overrideReason, FIELD_LIMITS.overrideReason),
@@ -314,6 +354,13 @@ async function decryptFirestoreRecord(
         obstetricData: {
           ...base.obstetricData,
           ...(decrypted.obstetricData || {}),
+        },
+        redObservation: {
+          ...base.redObservation,
+          ...(decrypted.redObservation || {}),
+          entries: Array.isArray(decrypted.redObservation?.entries)
+            ? decrypted.redObservation.entries
+            : [],
         },
         id: raw.id,
         ownerId: raw.ownerId,

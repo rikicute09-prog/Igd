@@ -111,6 +111,30 @@ export function formatWhatsAppMessage(record: TriageFormData): string {
     );
   }
 
+  if (
+    record.redObservation &&
+    (record.triageLevel === 'merah' ||
+      (record.redObservation.entries?.length ?? 0) > 0)
+  ) {
+    const obs = record.redObservation;
+    lines.push(
+      '',
+      '*LEMBAR OBSERVASI TRIASE MERAH (RESUSITASI)*',
+      `• Interval: ${obs.monitoringInterval} | Jalan Napas: ${obs.airwaySupport} | Akses IV: ${obs.ivAccess}`,
+      ...(obs.resuscitationTeam
+        ? [`• Tim/DPJP Resusitasi: ${obs.resuscitationTeam}`]
+        : []),
+      `• Rencana Disposisi: ${obs.dispositionTarget || '-'}`
+    );
+    if (obs.entries.length > 0) {
+      obs.entries.forEach((e, i) => {
+        lines.push(
+          `  ${i + 1}. [${e.observedAt || '-'}] Kesadaran: ${e.consciousnessGcs || '-'} | TD: ${e.bp || '-'} | N: ${e.hr || '-'} | RR: ${e.rr || '-'} | SpO2: ${e.spo2 || '-'}% | Terapi: ${e.therapyGiven || '-'}${e.notes ? ` | Ket: ${e.notes}` : ''}`
+        );
+      });
+    }
+  }
+
   lines.push(
     '',
     '*KEPUTUSAN & TINDAKAN AWAL*',
@@ -208,6 +232,30 @@ export function formatMedicalDocumentText(record: TriageFormData): string {
       `- Tanda Bahaya    : ${ob.dangerSigns.length > 0 ? ob.dangerSigns.join(', ') : '-'}`,
       `- Catatan Maternal: ${ob.maternalNotes || '-'}`
     );
+  }
+
+  if (
+    record.redObservation &&
+    (record.triageLevel === 'merah' ||
+      (record.redObservation.entries?.length ?? 0) > 0)
+  ) {
+    const obs = record.redObservation;
+    sections.push(
+      ``,
+      `LEMBAR OBSERVASI TRIASE MERAH (RUANG RESUSITASI)`,
+      `- Interval / Jalan Napas : ${obs.monitoringInterval} / ${obs.airwaySupport}`,
+      `- Akses Vaskular / Tim  : ${obs.ivAccess} / ${obs.resuscitationTeam || '-'}`,
+      `- Rencana Disposisi     : ${obs.dispositionTarget || '-'}`
+    );
+    if (obs.entries.length > 0) {
+      obs.entries.forEach((e, idx) => {
+        sections.push(
+          `  #${idx + 1} [${e.observedAt || '-'}] GCS/Kesadaran: ${e.consciousnessGcs || '-'} | TD: ${e.bp || '-'} | HR: ${e.hr || '-'} | RR: ${e.rr || '-'} | SpO2: ${e.spo2 || '-'}% | Suhu: ${e.temp || '-'} C | Urine: ${e.urineOutputMl || '-'} ml | Perfusi: ${e.pupilAndPerfusion || '-'} | Terapi: ${e.therapyGiven || '-'} | Respon: ${e.notes || '-'} (${e.evaluator || '-'})`
+        );
+      });
+    } else {
+      sections.push(`  - Belum ada baris observasi serial tercatat.`);
+    }
   }
 
   sections.push(
@@ -472,6 +520,73 @@ export function exportTriagePdf(
     },
     body: interventionBody,
   });
+
+  // Conditional Table: Lembar Observasi Triase Merah
+  if (
+    record.redObservation &&
+    (record.triageLevel === 'merah' ||
+      (record.redObservation.entries?.length ?? 0) > 0)
+  ) {
+    const obs = record.redObservation;
+    autoTable(doc, {
+      startY: getLastAutoTableY(doc, 220) + 4,
+      theme: 'grid',
+      headStyles: {
+        fillColor: [254, 226, 226],
+        textColor: [153, 27, 27],
+        fontStyle: 'bold',
+        fontSize: 8.5,
+      },
+      bodyStyles: { fontSize: 8, textColor: [30, 41, 59], cellPadding: 2 },
+      head: [['LEMBAR OBSERVASI TRIASE MERAH (RUANG RESUSITASI)', '']],
+      columnStyles: {
+        0: { cellWidth: 54, fontStyle: 'bold', fillColor: [254, 242, 242] },
+        1: { cellWidth: 'auto' },
+      },
+      body: [
+        [
+          'Dukungan & Akses',
+          `Interval: ${obs.monitoringInterval}  ·  Jalan Napas: ${obs.airwaySupport}  ·  Akses IV: ${obs.ivAccess}`,
+        ],
+        [
+          'Tim Resusitasi & Disposisi',
+          `DPJP/Tim: ${obs.resuscitationTeam || '-'}  ·  Disposisi: ${obs.dispositionTarget || '-'}`,
+        ],
+      ],
+    });
+
+    if (obs.entries.length > 0) {
+      autoTable(doc, {
+        startY: getLastAutoTableY(doc, 240) + 2,
+        theme: 'grid',
+        headStyles: {
+          fillColor: [220, 38, 38],
+          textColor: [255, 255, 255],
+          fontStyle: 'bold',
+          fontSize: 7.5,
+        },
+        bodyStyles: { fontSize: 7.5, textColor: [30, 41, 59], cellPadding: 1.8 },
+        head: [
+          [
+            'Jam',
+            'Kesadaran / GCS',
+            'TD / Nadi / RR / SpO2 / Suhu',
+            'Perfusi & Urine',
+            'Terapi / Respon Klinis',
+            'Petugas',
+          ],
+        ],
+        body: obs.entries.map((e) => [
+          e.observedAt || '-',
+          e.consciousnessGcs || '-',
+          `TD: ${e.bp || '-'} | N: ${e.hr || '-'} | RR: ${e.rr || '-'} | SpO2: ${e.spo2 || '-'}% | S: ${e.temp || '-'}°C`,
+          `${e.pupilAndPerfusion || '-'} | Urine: ${e.urineOutputMl ? `${e.urineOutputMl} ml` : '-'}`,
+          `Terapi: ${e.therapyGiven || '-'}${e.notes ? `\nRespon: ${e.notes}` : ''}`,
+          e.evaluator || '-',
+        ]),
+      });
+    }
+  }
 
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
