@@ -111,9 +111,6 @@ function getPediatricComputed(record: TriageFormData) {
 
 export function formatWhatsAppMessage(record: TriageFormData): string {
   const triageSpec = getTriageSpec(record.triageLevel);
-  const ageSpec = getAgeSpec(record.ageGroup);
-  const caseSpec = getCaseSpec(record.caseCategory);
-  const gcsTotal = record.gcsE + record.gcsV + record.gcsM;
   const bp =
     record.vitals.bpSystolic || record.vitals.bpDiastolic
       ? `${record.vitals.bpSystolic || '-'}/${record.vitals.bpDiastolic || '-'} mmHg`
@@ -130,18 +127,16 @@ export function formatWhatsAppMessage(record: TriageFormData): string {
     '',
     '*1. IDENTITAS & KASUS*',
     `Nama / No. RM: ${record.patientName || '-'} (${record.mrn || 'Tanpa RM'})`,
-    `JK / Usia: ${record.patientGender} · ${ageSpec.label} (${record.ageDisplay || `${record.ageYears} thn`})`,
+    `JK / Umur: ${record.patientGender} · ${record.ageDisplay || `${record.ageYears} thn`}`,
     `BB / TB: ${record.weightKg ? `${record.weightKg} kg` : '-'} / ${record.heightCm ? `${record.heightCm} cm` : '-'}`,
-    `Kasus Klinis: ${caseSpec.label}${record.caseSubType ? ` — ${record.caseSubType}` : ''}`,
     `Keluhan Utama: ${record.chiefComplaint || '-'}`,
+    `Riwayat Penyakit: ${record.pastMedicalHistory || '-'}`,
+    `Alergi: ${record.allergies || '-'}`,
+    `Obat: ${record.medications || '-'}`,
     '',
-    '*2. PENGKAJIAN PRIMER (ABCDE) & TANDA VITAL*',
-    `• Airway: ${record.airway}`,
-    `• Breathing: ${record.breathing}`,
-    `• Circulation: ${record.circulation}`,
-    `• Disability: AVPU ${record.disabilityAvpu} | GCS ${gcsTotal} (E${record.gcsE} V${record.gcsV} M${record.gcsM})`,
+    '*2. TANDA-TANDA VITAL (TTV)*',
     `• TD: ${bp} | Nadi: ${record.vitals.heartRate || '-'} x/mnt | RR: ${record.vitals.respiratoryRate || '-'} x/mnt`,
-    `• Suhu: ${record.vitals.temperature || '-'} °C | SpO2: ${record.vitals.spo2 || '-'}% | GDS: ${record.vitals.bloodGlucose || '-'} mg/dL | Nyeri: ${record.vitals.painScore || '0'}/10`,
+    `• Suhu: ${record.vitals.temperature || '-'} °C | SpO2: ${record.vitals.spo2 || '-'}%`,
   ];
 
   if (isPediatric) {
@@ -195,11 +190,13 @@ export function formatWhatsAppMessage(record: TriageFormData): string {
 
   lines.push(
     '',
-    '*KEPUTUSAN & TINDAKAN AWAL*',
+    '*KEPUTUSAN & RENCANA PENGOBATAN*',
     `• Target Respon: ${triageSpec.responseTarget}`,
     `• Penempatan: ${record.placementZone || '-'}`,
-    `• Tindakan: ${record.interventions.length > 0 ? record.interventions.join(', ') : '-'}`,
-    ...(record.interventionNotes ? [`• Catatan: ${record.interventionNotes}`] : []),
+    `• Rencana Pengobatan: ${record.interventionNotes || '-'}`,
+    ...(record.interventions.length > 0
+      ? [`• Tindakan Tambahan: ${record.interventions.join(', ')}`]
+      : []),
     '',
     `Petugas Triase: ${record.clinicianName || '-'} (${record.clinicianRole || 'Petugas IGD'} · Shift ${record.shift})`
   );
@@ -323,9 +320,9 @@ export function formatMedicalDocumentText(record: TriageFormData): string {
     `- Target Respon    : ${triageSpec.responseTarget}`,
     `- Zona Penempatan  : ${record.placementZone || '-'}`,
     ``,
-    `P (PLAN / TINDAKAN AWAL IGD)`,
-    `- Tindakan Awal : ${record.interventions.length > 0 ? record.interventions.join('; ') : '-'}`,
-    `- Catatan Tambahan: ${record.interventionNotes || '-'}`,
+    `P (PLAN / RENCANA PENGOBATAN)`,
+    `- Rencana Pengobatan : ${record.interventionNotes || '-'}`,
+    `- Tindakan Tambahan  : ${record.interventions.length > 0 ? record.interventions.join('; ') : '-'}`,
     ``,
     `Petugas Pengkaji: ${record.clinicianName || '-'} — ${record.clinicianRole || '-'} (Shift ${record.shift})`
   );
@@ -452,10 +449,8 @@ export async function exportTriagePdf(
         `${caseSpec.label}${record.caseSubType ? ` — ${record.caseSubType}` : ''}`,
       ],
       ['Keluhan Utama', record.chiefComplaint || '-'],
-      [
-        'Anamnesis Ringkas',
-        `RPS: ${record.historyPresentIllness || '-'} | Alergi: ${record.allergies || '-'} | RPD: ${record.pastMedicalHistory || '-'}`,
-      ],
+      ['Riwayat Penyakit', record.pastMedicalHistory || '-'],
+      ['Alergi / Obat', `Alergi: ${record.allergies || '-'}  |  Obat: ${record.medications || '-'}`],
     ],
   });
 
@@ -575,14 +570,16 @@ export async function exportTriagePdf(
     });
   }
 
-  // Final Table: Tindakan & Petugas
+  // Final Table: Rencana Pengobatan & Petugas
   const interventionBody: [string, string][] = [
-    [
-      'Tindakan Awal IGD',
-      record.interventions.length > 0 ? record.interventions.join('; ') : '-',
-    ],
-    ['Catatan Klinis / Instruksi', record.interventionNotes || '-'],
+    ['Rencana Pengobatan / Terapi', record.interventionNotes || '-'],
   ];
+  if (record.interventions.length > 0) {
+    interventionBody.push([
+      'Tindakan Tambahan IGD',
+      record.interventions.join('; '),
+    ]);
+  }
   if (customAddendum && customAddendum.trim()) {
     interventionBody.push(['Ringkasan Tambahan (Diedit)', customAddendum.trim()]);
   }
@@ -601,7 +598,7 @@ export async function exportTriagePdf(
       fontSize: 8.5,
     },
     bodyStyles: { fontSize: 8.5, textColor: [30, 41, 59], cellPadding: 2 },
-    head: [['KEPUTUSAN TINDAKAN & PENGESAHAN', '']],
+    head: [['RENCANA PENGOBATAN & PENGESAHAN', '']],
     columnStyles: {
       0: { cellWidth: 54, fontStyle: 'bold', fillColor: [248, 250, 252] },
       1: { cellWidth: 'auto' },

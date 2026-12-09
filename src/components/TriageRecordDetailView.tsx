@@ -574,11 +574,11 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
                   />
                 )}
                 <FieldRow
-                  label="Riwayat Alergi"
+                  label="Alergi"
                   value={displayText(record.allergies, 'Tidak ada tercatat')}
                 />
                 <FieldRow
-                  label="Riwayat Penyakit Dahulu"
+                  label="Riwayat Penyakit"
                   value={displayText(
                     record.pastMedicalHistory,
                     'Tidak ada tercatat'
@@ -1206,17 +1206,15 @@ export const TriageRecordDetailView: React.FC<TriageRecordDetailViewProps> = ({
 
               <div className="divide-y divide-slate-100">
                 <FieldRow
-                  label="Tindakan Awal IGD"
-                  value={
-                    record.interventions.length > 0
-                      ? record.interventions.join(', ')
-                      : 'Belum ada tindakan tercentang'
-                  }
-                />
-                <FieldRow
-                  label="Catatan Tindakan / Terapi"
+                  label="Rencana Pengobatan / Terapi"
                   value={displayText(record.interventionNotes)}
                 />
+                {record.interventions.length > 0 && (
+                  <FieldRow
+                    label="Tindakan Tambahan IGD"
+                    value={record.interventions.join(', ')}
+                  />
+                )}
                 <FieldRow
                   label="Petugas Pengkaji"
                   value={`${displayText(record.clinicianName)} (${displayText(
